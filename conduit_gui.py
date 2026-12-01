@@ -426,9 +426,13 @@ class ConduitWindow(QMainWindow):
         self.hide()
 
     def _restore(self):
+        if self.isMinimized():
+            self.showNormal()
         self.show()
         self.raise_()
         self.activateWindow()
+        if self._tray is not None:
+            self._tray.hide()          # back in the taskbar: no second icon in the tray
 
     def _quit(self):
         self.close()
@@ -442,15 +446,60 @@ class ConduitWindow(QMainWindow):
                 self.c.save()
         self.layout_.data["window"]["size"] = [self.width(), self.height()]
         self.layout_.save_now()
+        if self._tray is not None:
+            self._tray.hide()
         super().closeEvent(e)
         QApplication.instance().quit()
 
 
 _windows: list = []
 
+SINGLE_INSTANCE = "conduit-gui"
+
+
+def _instance_name() -> str:
+    import os
+    return f"{SINGLE_INSTANCE}-{os.getuid()}"
+
+
+def raise_running_instance() -> bool:
+    """If a Conduit window already runs (maybe hidden in the tray), ask it to show itself and
+    return True -- launching Conduit again must not start a second copy with its own tray icon."""
+    from PySide6.QtNetwork import QLocalSocket
+    sock = QLocalSocket()
+    sock.connectToServer(_instance_name())
+    if not sock.waitForConnected(400):
+        return False
+    sock.write(b"show\n")
+    sock.flush()
+    sock.waitForBytesWritten(400)
+    sock.disconnectFromServer()
+    return True
+
+
+def serve_instance(app):
+    """Listen for later launches (see raise_running_instance) and bring the window back."""
+    from PySide6.QtNetwork import QLocalServer
+    server = QLocalServer(app)
+    QLocalServer.removeServer(_instance_name())      # a stale socket from a crashed run
+    server.listen(_instance_name())
+
+    def on_connection():
+        conn = server.nextPendingConnection()
+        if conn is None:
+            return
+        conn.readyRead.connect(lambda c=conn: (c.readAll(), _windows[-1]._restore() if _windows else None))
+        conn.disconnected.connect(conn.deleteLater)
+    server.newConnection.connect(on_connection)
+    return server
+
 
 def main():
     app = QApplication(sys.argv)
+    if raise_running_instance():
+        print("conduit: already running -- showing that window")
+        sys.exit(0)
+    _server = serve_instance(app)  # noqa: F841 -- kept alive for the app's lifetime
     app.setApplicationName("Conduit")
     app.setDesktopFileName("conduit")
     kit.install(app)

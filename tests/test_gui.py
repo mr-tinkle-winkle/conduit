@@ -158,6 +158,23 @@ check(all(x.cacheMode() == QGraphicsItem.DeviceCoordinateCache for x in cells) a
       sv.cacheMode() == QGraphicsView.CacheBackground, "cells and background are cached")
 linked = lambda x, l: getattr(l, "ends", None) is not None and (l.ends[0] is x or l.ends[2] is x)
 
+# 9c. close to tray / launching again: one window, one tray icon
+import os, conduit_gui
+conduit_gui.SINGLE_INSTANCE = f"conduit-gui-test-{os.getpid()}"
+conduit_gui._windows[:] = [w]
+srv = conduit_gui.serve_instance(app)
+w.close_to_tray(); QTest.qWait(30)
+first_tray = w._tray
+w._restore(); QTest.qWait(30)
+w.close_to_tray(); w.close_to_tray(); QTest.qWait(30)
+check(w._tray is first_tray and not w.isVisible(), "closing to the tray again reuses the one tray icon")
+check(conduit_gui.raise_running_instance(), "a second launch finds the running instance")
+QTest.qWait(150)
+check(w.isVisible() and not w._tray.isVisible(), "...which shows its window (and leaves the tray) instead of starting another copy")
+srv.close()
+conduit_gui.SINGLE_INSTANCE = f"conduit-gui-none-{os.getpid()}"
+check(not conduit_gui.raise_running_instance(), "with nothing running, a launch starts normally")
+
 # 10. fullscreen
 g.toggle_fullscreen("custom.1"); QTest.qWait(50)
 check(not g.box_widgets["speaker"].isVisible() and g.box_widgets["custom.1"].isVisible(), "fullscreen hides other boxes")
