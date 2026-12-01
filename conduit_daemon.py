@@ -143,6 +143,24 @@ def sync_custom_conduits(state, snap):
             destroy_dynamic_node(node.id, node.name)
 
 
+def sync_soundboards(state, snap):
+    """One mixing sink per device whose soundboard is on (sounds are played into it, and the
+    planner links it to the device's listeners)."""
+    expected = {}
+    for box in core.soundboard_boxes(state):
+        expected[core.soundboard_node_name(box)] = f"Conduit Soundboard - {core.box_label(state, box)}"
+    for name, desc in expected.items():
+        node = snap.by_name.get(name)
+        if node is None:
+            create_dynamic_node(name, desc, "Audio/Sink")
+        elif node.description != sanitize_description(desc):
+            destroy_dynamic_node(node.id, name)
+            create_dynamic_node(name, desc, "Audio/Sink")
+    for node in list(snap.nodes.values()):
+        if node.name.startswith(core.SOUNDBOARD_NODE_PREFIX) and node.name not in expected:
+            destroy_dynamic_node(node.id, node.name)
+
+
 class Applied:
     """What this process last pushed with wpctl, so a value PipeWire doesn't report back isn't
     re-sent every cycle (each re-send is itself a graph event, i.e. another cycle)."""
@@ -651,6 +669,7 @@ def run_cycle(state, snap, rt, slow=True, now=None):
     should run another pass right away)."""
     rt.applied.forget_missing(snap)
     sync_custom_conduits(state, snap)
+    sync_soundboards(state, snap)
     sync_gain_nodes(core.gain_specs(state), snap, rt.applied, slow)
     sync_helpers(state, rt.helpers)
     plan = core.compute_plan(state, snap)

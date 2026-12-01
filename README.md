@@ -359,6 +359,47 @@ The window is a response graph, 20 Hz – 20 kHz against gain in dB:
   the harder it is working
 - **Listen** plays the device through your speakers while you tune it
 
+### Soundboard
+
+A library of sounds you can play *into* any Conduit device -- the Virtual
+Mic (everyone in your call hears them), the Virtual Speaker, or a Custom
+Conduit.
+
+- **Turn it on per device**: the **Soundboard** checkbox in a device's
+  List header, **Soundboard** in its hub menu on the graph, or the
+  **Play into** checkboxes at the top of the Soundboard window
+- **Soundboard** (toolbar) opens the pads: click to play into every
+  ticked device; right-click a pad to play into one device only, rename
+  it, set its volume, **Copy Command** (for a hotkey) or remove it.
+  **Stop All**, a master volume and a filter box are along the top
+- **Add Sounds…** (or drop audio files on the window) copies files into
+  `~/.config/conduit/sounds`; **Export Pack…** writes the whole library
+  as a `.zip` (the sounds + `conduit-soundboard.json`), **Import Pack…**
+  reads one back (or any zip / folder of audio files)
+- sounds are mixed in **after** the device's EQ and noise suppression,
+  so RNNoise doesn't eat them: the daemon gives each device with a
+  soundboard a mixing sink (`conduit_soundboard_<device>`) and links it to
+  everything listening to the device -- Conduit's links and WirePlumber's
+  (apps using the default mic) alike
+- WAV / FLAC / OGG / Opus / MP3 play directly with `pw-play`; other
+  formats (M4A, AAC, WebM, …) are decoded with ffmpeg
+
+From the command line (bind these to keyboard shortcuts in KDE):
+
+```bash
+conduit --soundboard=mic --sound="Air Horn"          # a sound from the library
+conduit --soundboard="mic,speaker" --sound=~/clips/bruh.mp3   # any file; several devices
+conduit --sound="Air Horn"          # every device whose soundboard is on
+conduit --sound="Air Horn" --sound-volume=0.5 --wait
+conduit --stop-sounds
+conduit --list-sounds
+conduit --import-sounds=pack.zip    # or a folder / audio file
+conduit --export-sounds=pack.zip
+```
+
+`--soundboard` takes `mic`, `speaker` or a Custom Conduit's name, and
+turns that device's soundboard on if it was off.
+
 ### Meters and controls on the graph
 
 The themes' meters show real levels: Patch Rack's VU needles (RMS) and
@@ -608,6 +649,8 @@ conduit_desk.py        the Mixing Desk editor
 conduit_eqview.py      the equaliser window, spectrum analyser and smoothing
 conduit_listen.py      "Listen to this Device" (pw-loopback to the real speakers)
 conduit_meter.py       real levels for the themes' meters (passive pw-record taps)
+conduit_soundboard.py  the soundboard library, packs, playback and its command line
+conduit_soundboard_view.py  the Soundboard window
 conduit_list.py        the list editor
 conduit_header.py      a box's header (shared by the editors)
 conduit_dialogs.py     auto-detect, noise suppression, volume, colour, New Cell, events

@@ -88,6 +88,12 @@ class BoxHeader(QWidget):
         self.eq.clicked.connect(self._open_eq)
         h.addWidget(self.eq)
 
+        self.sb = kit.CustomCheckBox("Soundboard")
+        self.sb.setToolTip("Mix the soundboard's sounds into this device (Soundboard button / "
+                           "conduit --soundboard=… --sound=…)")
+        self.sb.toggled.connect(lambda on: self._set_conduit("soundboard", on))
+        h.addWidget(self.sb)
+
         h.addWidget(QLabel("Vol"))
         self.vol = kit.CustomLineEdit("1.0")
         self.vol.setFixedWidth(56)
@@ -122,8 +128,9 @@ class BoxHeader(QWidget):
         hub = self._hub()
         if not hub:
             return
-        for w in (self.vol, self.mute, self.ns) + ((self.as_speaker, self.as_mic) if self.is_custom else ()):
+        for w in (self.vol, self.mute, self.ns, self.sb) + ((self.as_speaker, self.as_mic) if self.is_custom else ()):
             w.blockSignals(True)
+        self.sb.setChecked(bool(hub.get("soundboard")))
         if self.is_custom:
             if not self.name.hasFocus():
                 self.name.setText(hub.get("name", ""))
@@ -139,7 +146,7 @@ class BoxHeader(QWidget):
         self.ns.setText(dlg.noise_suppression_button_text(core.ns_method(self.c.state, self.box)))
         self.eq.setText("EQ ●" if core.eq_enabled(self.c.state, self.box) else "EQ")
         self.state_label.setText("" if core.box_enabled(self.c.state, self.box) else "disabled")
-        for w in (self.vol, self.mute, self.ns) + ((self.as_speaker, self.as_mic) if self.is_custom else ()):
+        for w in (self.vol, self.mute, self.ns, self.sb) + ((self.as_speaker, self.as_mic) if self.is_custom else ()):
             w.blockSignals(False)
 
     def _open_eq(self):

@@ -18,6 +18,10 @@ Flags (apply and exit, no window):
   conduit --micVolume=0.5 | --speakerVolume=2.0
   conduit --mute=TARGET | --unmute=TARGET | --togglemute=TARGET
       TARGET: speaker, mic, or a Custom Conduit's name
+  conduit --soundboard=DEVICE[,DEVICE] --sound=NAME|FILE [--sound-volume=X] [--wait]
+  conduit --stop-sounds | --list-sounds | --import-sounds=PACK | --export-sounds=PACK
+      DEVICE: mic, speaker, or a Custom Conduit's name (its soundboard is turned on
+      if it was off); without --soundboard, every device whose soundboard is on
 """
 from __future__ import annotations
 
@@ -62,11 +66,25 @@ def _build_cli_parser():
     p.add_argument("--mute", nargs="?", const="", metavar="TARGET", help="speaker, mic, or a Custom Conduit's name")
     p.add_argument("--unmute", nargs="?", const="", metavar="TARGET")
     p.add_argument("--togglemute", nargs="?", const="", metavar="TARGET")
+    sb = p.add_argument_group("soundboard")
+    sb.add_argument("--soundboard", metavar="DEVICE", help="mic, speaker or a Custom Conduit's name "
+                    "(comma-separate several); default: every device whose soundboard is on")
+    sb.add_argument("--sound", metavar="NAME|FILE", help="a sound from the library (name) or any audio file")
+    sb.add_argument("--sound-volume", type=float, metavar="X", help="volume multiplier for this play")
+    sb.add_argument("--wait", action="store_true", help="return when the sound has finished")
+    sb.add_argument("--stop-sounds", action="store_true", help="stop every sound that is playing")
+    sb.add_argument("--list-sounds", action="store_true", help="list the library")
+    sb.add_argument("--import-sounds", metavar="PATH", help="a soundboard pack (.zip), a folder or an audio file")
+    sb.add_argument("--export-sounds", metavar="PACK.zip", help="write the library as a soundboard pack")
     return p
 
 
 def handle_cli_args(argv) -> bool:
     args, _unknown = _build_cli_parser().parse_known_args(argv)
+    if (args.soundboard is not None or args.sound is not None or args.stop_sounds or args.list_sounds
+            or args.import_sounds or args.export_sounds):
+        import conduit_soundboard
+        sys.exit(conduit_soundboard.cli(args))
     if all(v is None for v in (args.micVolume, args.speakerVolume, args.mute, args.unmute, args.togglemute)):
         return False
     core.ensure_config_exists()
@@ -200,6 +218,11 @@ class ConduitWindow(QMainWindow):
         bar.addWidget(self.poll_btn)
         self.c.state_changed.connect(self._sync_poll)
         self._sync_poll()
+        self.sb_btn = kit.CustomButton("Soundboard")
+        self.sb_btn.setToolTip("Sound pads you can play into the mic, the speaker or a Custom Conduit "
+                               "(also: conduit --soundboard=mic --sound=NAME)")
+        self.sb_btn.clicked.connect(self._open_soundboard)
+        bar.addWidget(self.sb_btn)
         self.add_strip = kit.CustomButton("+ Device")
         self.add_strip.setToolTip("Add a device or app as a channel strip")
         bar.addWidget(self.add_strip)
@@ -319,6 +342,10 @@ class ConduitWindow(QMainWindow):
     def _set_animations(self, on):
         self.layout_.set_ui("animations", bool(on))
         self.graph.set_animations(bool(on))
+
+    def _open_soundboard(self):
+        import conduit_soundboard_view
+        conduit_soundboard_view.open_soundboard(self, self.c)
 
     def set_theme(self, key, dark=None):
         """Themes change fonts, metrics and stylesheets, so the window is rebuilt (same controller,

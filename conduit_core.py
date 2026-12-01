@@ -109,7 +109,11 @@ EQ_NODE_PREFIX = conduit_eq.NODE_PREFIX          # conduit_eq_
 SPECTRUM_NODE_PREFIX = "conduit_spectrum"        # the GUI's analyser capture streams
 LISTEN_NODE_PREFIX = "conduit_listen_"           # the GUI's "Listen to this device" loopbacks
 METER_NODE_PREFIX = "conduit_meter_"             # the GUI's level meters
-GUI_PREFIXES = (SPECTRUM_NODE_PREFIX, LISTEN_NODE_PREFIX, METER_NODE_PREFIX)
+SOUNDBOARD_NODE_PREFIX = "conduit_soundboard_"   # one mixing sink per device with a soundboard
+SOUNDBOARD_PLAY_PREFIX = "conduit_sbplay_"       # the pw-play streams that play sounds into it
+# nodes the graph never shows as devices (and whose links aren't "unmanaged links")
+GUI_PREFIXES = (SPECTRUM_NODE_PREFIX, LISTEN_NODE_PREFIX, METER_NODE_PREFIX,
+                SOUNDBOARD_NODE_PREFIX, SOUNDBOARD_PLAY_PREFIX)
 OUR_PREFIXES = (CUSTOM_NODE_PREFIX, GAIN_NODE_PREFIX, NS_NODE_PREFIX, EQ_NODE_PREFIX) + GUI_PREFIXES
 OUR_FIXED_NAMES = {VIRTUAL_SPEAKER, VIRTUAL_MIC}
 
@@ -159,13 +163,45 @@ def _norm_daemon(raw) -> dict:
     return out
 
 
+def default_soundboard() -> dict:
+    return {"sounds": [], "next_id": 1, "volume": 1.0}
+
+
+def norm_soundboard(raw) -> dict:
+    """The sound library: [{"id": "s1", "name", "file", "volume"}] -- `file` is relative to
+    SOUNDS_DIR (imported copies) or absolute (a file left where it was)."""
+    sb = default_soundboard()
+    if not isinstance(raw, dict):
+        return sb
+    sb["volume"] = max(0.0, min(4.0, _valid_float(raw.get("volume"))))
+    max_id = 0
+    for x in raw.get("sounds", []) if isinstance(raw.get("sounds"), list) else []:
+        if not isinstance(x, dict) or not isinstance(x.get("file"), str) or not x["file"]:
+            continue
+        sid = x.get("id") if isinstance(x.get("id"), str) else None
+        m = re.fullmatch(r"s(\d+)", sid or "")
+        if m:
+            max_id = max(max_id, int(m.group(1)))
+        sb["sounds"].append({**x, "id": sid, "name": str(x.get("name") or Path(x["file"]).stem),
+                             "volume": max(0.0, min(4.0, _valid_float(x.get("volume"))))})
+    nid = raw.get("next_id")
+    nid = nid if isinstance(nid, int) and nid > max_id else max_id + 1
+    for x in sb["sounds"]:
+        if not x["id"] or not re.fullmatch(r"s\d+", x["id"]):
+            x["id"], nid = f"s{nid}", nid + 1
+    sb["next_id"] = nid
+    return sb
+
+
 def default_state() -> dict:
     return {
         "version": SCHEMA_VERSION,
-        "speaker": {"enabled": True, "volume": 1.0, "muted": False, "eq": conduit_eq.default_eq()},
+        "speaker": {"enabled": True, "volume": 1.0, "muted": False, "eq": conduit_eq.default_eq(),
+                    "soundboard": False},
         "mic": {"enabled": True, "volume": 1.0, "muted": False, "noise_suppression": "none",
-                "eq": conduit_eq.default_eq()},
+                "eq": conduit_eq.default_eq(), "soundboard": False},
         "custom": {"next_id": 1, "conduits": []},
+        "soundboard": default_soundboard(),
         "daemon": dict(DEFAULT_DAEMON),
         "cells": [],
         "links": [],
@@ -443,7 +479,7 @@ def migrate_v1(data: dict) -> dict:
             "as_speaker": bool(c.get("as_speaker", True)), "as_microphone": bool(c.get("as_microphone", False)),
             "mic_noise_suppression": method if method in NOISE_SUPPRESSION_METHODS else "none",
             "volume": _valid_float(c.get("volume")), "muted": bool(c.get("muted", False)),
-            "eq": conduit_eq.default_eq(),
+            "eq": conduit_eq.default_eq(), "soundboard": False,
         })
         box = f"custom.{cid}"
         hub_lists(box, hub_custom(cid), hub_custom(cid), _migrate_v1_items(c.get("inputs")),
@@ -468,6 +504,7 @@ def normalize(data) -> dict:
         st[hub]["volume"] = _valid_float(st[hub].get("volume"))
         st[hub]["muted"] = bool(st[hub].get("muted", False))
         st[hub]["eq"] = conduit_eq.norm_eq(src.get("eq"))
+        st[hub]["soundboard"] = bool(src.get("soundboard", False))
     if st["mic"].get("noise_suppression") not in NOISE_SUPPRESSION_METHODS:
         st["mic"]["noise_suppression"] = "none"
 
@@ -485,9 +522,11 @@ def normalize(data) -> dict:
             "as_microphone": bool(c.get("as_microphone", False)),
             "mic_noise_suppression": method if method in NOISE_SUPPRESSION_METHODS else "none",
             "volume": _valid_float(c.get("volume")), "muted": bool(c.get("muted", False)),
-            "eq": conduit_eq.norm_eq(c.get("eq"))})
+            "eq": conduit_eq.norm_eq(c.get("eq")),
+            "soundboard": bool(c.get("soundboard", False))})
     nid = custom.get("next_id")
     st["custom"]["next_id"] = nid if isinstance(nid, int) and nid > max_id else max_id + 1
+    st["soundboard"] = norm_soundboard(data.get("soundboard"))
 
     valid_boxes = set(all_boxes(st))
     max_cell = 0
@@ -599,6 +638,39 @@ def hub_config(state: dict, box: str) -> dict:
     return conduit_by_box(state, box) or {}
 
 
+def soundboard_on(state: dict, box: str) -> bool:
+    return bool(hub_config(state, box).get("soundboard"))
+
+
+def soundboard_node_name(box: str) -> str:
+    return SOUNDBOARD_NODE_PREFIX + "".join(ch if ch.isalnum() else "_" for ch in box)
+
+
+def soundboard_boxes(state: dict) -> list:
+    return [b for b in all_boxes(state) if soundboard_on(state, b)]
+
+
+def device_outputs(state: dict, box: str, snap: "Snapshot") -> list:
+    """The last node(s) of a device's chain -- what its listeners are linked to (after EQ and
+    noise suppression).  A custom conduit used as a microphone has two: its monitor and its
+    microphone tap."""
+    out = []
+
+    def add(n):
+        if n is not None and n not in out:
+            out.append(n)
+    if box == "mic":
+        add(hub_node(state, ns_cell_id("mic"), "out", snap) if ns_method(state, "mic") in NOISE_SUPPRESSION_METHODS
+            else hub_out_node(state, "mic", snap))
+    else:
+        add(hub_out_node(state, box, snap))
+        c = conduit_by_box(state, box)
+        if c and c.get("as_microphone"):
+            add(hub_node(state, ns_cell_id(box), "out", snap) if ns_method(state, box) in NOISE_SUPPRESSION_METHODS
+                else snap.by_name.get(custom_mic_node_name(c["id"])))
+    return out
+
+
 def eq_config(state: dict, box: str) -> dict:
     return hub_config(state, box).get("eq") or conduit_eq.default_eq()
 
@@ -690,7 +762,7 @@ def add_conduit(state: dict, name: str | None = None) -> dict:
     state["custom"]["next_id"] += 1
     c = {"id": cid, "name": name or f"Custom Conduit {cid}", "enabled": True, "as_speaker": True,
          "as_microphone": False, "mic_noise_suppression": "none", "volume": 1.0, "muted": False,
-         "eq": conduit_eq.default_eq()}
+         "eq": conduit_eq.default_eq(), "soundboard": False}
     state["custom"]["conduits"].append(c)
     return c
 
@@ -1253,7 +1325,39 @@ def compute_plan(state: dict, snap: Snapshot) -> Plan:
                         if snap.port_owner.get(o) not in plan.blocked_nodes
                         and snap.port_owner.get(i) not in plan.blocked_nodes}
     _refuse_loops(state, snap, plan)
+    _soundboard_links(state, snap, plan)
     return plan
+
+
+def _soundboard_links(state: dict, snap: Snapshot, plan: Plan):
+    """A device's soundboard is mixed in *after* its processing (sounds aren't eaten by noise
+    suppression or coloured by the EQ): every listener of the device's last node also gets
+    the same channel from the device's soundboard sink -- whether Conduit made that link or
+    WirePlumber did (apps using the default mic)."""
+    pt = snap.port_owner
+    removed = set(plan.forbidden)
+    for o, i in snap.links:
+        if (pt.get(o), pt.get(i)) in plan.managed_pairs and (o, i) not in plan.desired:
+            removed.add((o, i))
+    live = plan.desired | {l for l in snap.links if l not in removed}
+    for box in soundboard_boxes(state):
+        sb = snap.by_name.get(soundboard_node_name(box))
+        if sb is None or not sb.output_ports:
+            continue
+        sb_ports = {ch: pid for pid, ch in sb.output_ports}
+        for out in device_outputs(state, box, snap):
+            for o, i in live:
+                if pt.get(o) != out.id:
+                    continue
+                dst = snap.nodes.get(pt.get(i))
+                if dst is None or dst.id == sb.id:
+                    continue
+                if dst.is_ours and not dst.name.startswith((GAIN_NODE_PREFIX, LISTEN_NODE_PREFIX)):
+                    continue        # further along Conduit's own chain: its end gets the sound
+                ch = next((c for p, c in out.output_ports if p == o), "FL")
+                src = sb_ports.get(ch) or sb_ports.get("FL") or next(iter(sb_ports.values()))
+                plan.desired.add((src, i))
+                plan.managed_pairs.add((sb.id, dst.id))
 
 
 def _helper_edges(state: dict, snap: Snapshot) -> list:

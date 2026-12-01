@@ -1566,6 +1566,13 @@ class GraphEditor(QWidget):
             menu.addAction("Equaliser…" + ("  ●" if core.eq_enabled(st, it.box) else ""),
                            lambda: QTimer.singleShot(0, lambda: self._open_eq(it.box)))
             self._listen_action(menu, it.cell_id)
+            if not it.is_ns:
+                sb = menu.addAction("Soundboard")
+                sb.setCheckable(True)
+                sb.setChecked(core.soundboard_on(st, it.box))
+                sb.setToolTip("Mix the soundboard's sounds into this device")
+                sb.triggered.connect(lambda on, b=it.box: self.set_soundboard(b, bool(on)))
+                menu.addAction("Open Soundboard…", lambda: QTimer.singleShot(0, self.open_soundboard))
             if core.eq_enabled(st, it.box) or core.ns_method(st, it.box) in core.NOISE_SUPPRESSION_METHODS:
                 menu.addAction("Restart EQ / Noise Suppression", self.restart_helpers).setToolTip(
                     "Restart the processing if it went silent (e.g. after a feedback loop)")
@@ -1607,6 +1614,16 @@ class GraphEditor(QWidget):
         menu.addSeparator()
         menu.addAction("Delete", lambda: self._delete_cell(cid))
         self._exec_menu(menu, gpos)
+
+    def set_soundboard(self, box, on):
+        hub = core.hub_config(self.c.state, box)
+        if hub and bool(hub.get("soundboard")) != on:
+            hub["soundboard"] = on
+            self.c.commit()
+
+    def open_soundboard(self):
+        import conduit_soundboard_view
+        conduit_soundboard_view.open_soundboard(self.window(), self.c)
 
     def restart_helpers(self):
         """Ask the daemon to restart every EQ / noise-suppression helper (a filter that swallowed

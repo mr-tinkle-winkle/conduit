@@ -473,7 +473,62 @@ def test_restart_helpers():
     check(pw.node_by_name(conduit_eq.node_names("mic")[0]) == ein2, "...once")
 
 
+def test_soundboard_routing():
+    """A device's soundboard sink is linked to everything listening to the device's last node
+    (Conduit's links and WirePlumber's alike), after EQ / noise suppression."""
+    print("-- soundboard routing")
+    use_tmp_config()
+    pw, ids = standard_graph()
+    pw.install(core, daemon)
+    st = core.default_state()
+    chrome_in = core.new_cell(st, "Chromium input", "mic")
+    for ch in ("FL", "FR"):
+        core.new_link(st, core.HUB_MIC, ch, chrome_in["id"], ch)
+    st["mic"]["soundboard"] = True
+    core.save_state(st)
+    rt = cycles(pw, 4)
+    sb = pw.node_by_name(core.soundboard_node_name("mic"))
+    check(sb is not None, "turning the mic's soundboard on creates its mixing sink")
+    check(links_between(pw, sb, ids["chromium_in"]) == [("FL", "FL"), ("FR", "FR")],
+          "the soundboard reaches an app Conduit routed from the mic")
+    check(links_between(pw, sb, ids["obs"]) == [("FL", "FL"), ("FR", "FR")],
+          "...and one WirePlumber linked to the mic (default source)")
+    check(links_between(pw, sb, ids["vmic"]) == [], "it is mixed in after the mic, not into it")
+    # with noise suppression the sounds join after the processor (RNNoise would eat them)
+    st = core.load_state()
+    core.set_noise_suppression(st, "mic", "rnnoise")
+    core.save_state(st)
+    cycles(pw, 5, rt)
+    ns_out = pw.node_by_name(core.noise_processor_names("mic", "rnnoise")[1])
+    check(ns_out is not None and links_between(pw, ns_out, ids["chromium_in"]) and
+          links_between(pw, sb, ids["chromium_in"]) == [("FL", "FL"), ("FR", "FR")],
+          "with noise suppression on, the soundboard still reaches the app (after the processor)")
+    ns_in = pw.node_by_name(core.noise_processor_names("mic", "rnnoise")[0])
+    check(links_between(pw, sb, ns_in) == [], "...and never goes through the noise suppressor")
+    # the speaker: sounds mixed next to the Virtual Speaker's monitor
+    st = core.load_state()
+    ry = core.new_cell(st, "Ryzen HD Audio Controller Analog Stereo", "speaker", speaker=True)
+    for ch in ("FL", "FR"):
+        core.new_link(st, core.HUB_SPEAKER, ch, ry["id"], ch)
+    st["speaker"]["soundboard"] = True
+    core.save_state(st)
+    cycles(pw, 4, rt)
+    ssb = pw.node_by_name(core.soundboard_node_name("speaker"))
+    check(ssb is not None and links_between(pw, ssb, ids["ryzen_sink"]) == [("FL", "FL"), ("FR", "FR")],
+          "the speaker's soundboard plays on the real speakers")
+    # off again: sink and links go
+    st = core.load_state()
+    st["mic"]["soundboard"] = False
+    core.save_state(st)
+    cycles(pw, 3, rt)
+    check(pw.node_by_name(core.soundboard_node_name("mic")) is None and links_between(pw, sb, ids["obs"]) == [],
+          "turning it off removes the sink and its links")
+    plan = core.compute_plan(core.load_state(), core.Snapshot(pw.dump()))
+    check(not plan.loops, "no loops from the soundboard")
+
+
 if __name__ == "__main__":
+    test_soundboard_routing()
     test_restart_helpers()
     test_loop_through_other_apps_loopbacks()
     test_gain_prunes_direct_path()
