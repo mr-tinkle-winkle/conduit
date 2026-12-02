@@ -79,14 +79,22 @@ gm = core.add_conduit(st, "Game Mix")
 check(sbm.resolve_device(st, "Mic") == "mic" and sbm.resolve_device(st, "speaker") == "speaker"
       and sbm.resolve_device(st, "game mix") == f"custom.{gm['id']}" and sbm.resolve_device(st, "nope") is None,
       "devices by name")
-cmds = sbm.play_commands(horn, "mic", 0.8)
-check(len(cmds) == 1 and cmds[0][:3] == ["pw-play", "--target", "conduit_soundboard_mic"] and "0.800" in cmds[0]
-      and any("conduit_sbplay_" in a for a in cmds[0]), "a wav plays straight into the device's soundboard sink")
 import shutil as _sh
 _which = _sh.which
 sbm.shutil.which = lambda x: "/usr/bin/ffmpeg" if x == "ffmpeg" else _which(x)
+cmds = sbm.play_commands(horn, "mic", 1.0)
+check(len(cmds) == 1 and cmds[0][:3] == ["pw-play", "--target", "conduit_soundboard_mic"]
+      and any("conduit_sbplay_" in a for a in cmds[0]) and any("state.restore-props = false" in a for a in cmds[0]),
+      "a wav at full volume plays straight into the device's soundboard sink")
+cmds = sbm.play_commands(horn, "mic", 0.8)
+check(len(cmds) == 2 and "volume=0.8000" in cmds[0] and "--volume" not in cmds[1],
+      "a volume is baked into the audio by ffmpeg (pw-play's --volume comes too late / gets restored over)")
 cmds = sbm.play_commands(src / "clip.m4a", "speaker")
-check(len(cmds) == 2 and cmds[0][0] == "ffmpeg" and cmds[1][-1] == "-", "formats libsndfile can't read go through ffmpeg")
+check(len(cmds) == 2 and cmds[0][0] == "ffmpeg" and cmds[1][-1] == "-" and "-af" not in cmds[0],
+      "formats libsndfile can't read go through ffmpeg")
+sbm.shutil.which = lambda x: None if x == "ffmpeg" else _which(x)
+cmds = sbm.play_commands(horn, "mic", 0.8)
+check(len(cmds) == 1 and "0.800" in cmds[0], "without ffmpeg: pw-play --volume")
 sbm.shutil.which = _which
 core.save_state(st)
 
@@ -111,8 +119,8 @@ st = core.load_state()
 st["mic"]["soundboard_volume"] = 5.0; st["custom"]["conduits"][0]["soundboard_volume"] = 0.5
 core.save_state(st)
 rc = run("--soundboard=mic,Game Mix", "--sound=bruh")
-check(rc == 0 and played[-2:] == [("bruh.wav", "mic", 5.0), ("bruh.wav", f"custom.{gm['id']}", 0.5)],
-      "each device plays at its own soundboard volume (mic 5.00, Game Mix 0.50)")
+check(rc == 0 and played[-2:] == [("bruh.wav", "mic", 1.0), ("bruh.wav", f"custom.{gm['id']}", 1.0)],
+      "the device volume isn't baked into the sound (it's the soundboard sink's volume, set by the daemon)")
 st = core.load_state()
 check(core.soundboard_volume(st, "mic") == 5.0 and core.soundboard_volume(st, "speaker") == 1.0, "soundboard volume per device is saved")
 st["mic"]["soundboard_volume"] = 99
@@ -159,8 +167,7 @@ sid = next(s["id"] for s in c.state["soundboard"]["sounds"] if s["name"] == "bru
 QTest.mouseClick(dlg.pads[sid], Qt.LeftButton); QTest.qWait(30)
 check(sorted(b for _n, b, _v in played) == ["custom.%d" % gm["id"], "mic", "speaker"] or
       sorted(b for _n, b, _v in played) == ["mic", "speaker"], f"clicking a pad plays into the ticked devices ({played})")
-vols = {b: v for _n, b, v in played}
-check(vols.get("mic") == 5.0 and vols.get("speaker") == 0.5, f"...each at its own volume ({vols})")
+
 check("--soundboard=" in dlg.command_for(sid) and '--sound="bruh"' in dlg.command_for(sid), "Copy Command gives the CLI line")
 n0 = len(c.state["soundboard"]["sounds"])
 md = QMimeData(); md.setUrls([QUrl.fromLocalFile(str(horn))])

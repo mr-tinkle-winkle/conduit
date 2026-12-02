@@ -257,7 +257,7 @@ class SoundboardDialog(kit.ThemedDialog):
                 down.append(core.box_label(self.c.state, box))
                 continue
             try:
-                p = sbm.play(path, box, vol * core.soundboard_volume(self.c.state, box))
+                p = sbm.play(path, box, vol)
             except OSError as e:
                 self.status.setText(f"Couldn't play {s['name']}: {e}")
                 return

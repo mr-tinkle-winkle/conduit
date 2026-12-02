@@ -516,6 +516,15 @@ def test_soundboard_routing():
     ssb = pw.node_by_name(core.soundboard_node_name("speaker"))
     check(ssb is not None and links_between(pw, ssb, ids["ryzen_sink"]) == [("FL", "FL"), ("FR", "FR")],
           "the speaker's soundboard plays on the real speakers")
+    # each device's soundboard volume is its sink's volume (wpctl, applies to playing sounds)
+    st = core.load_state()
+    st["mic"]["soundboard_volume"] = 5.0
+    st["speaker"]["soundboard_volume"] = 0.5
+    core.save_state(st)
+    cycles(pw, 3, rt)
+    vols = getattr(pw, "volumes", {})
+    check(abs(vols.get(sb, 0) - 5.0) < 1e-6 and abs(vols.get(ssb, 0) - 0.5) < 1e-6,
+          f"the soundboard sinks follow each device's soundboard volume ({vols.get(sb)}, {vols.get(ssb)})")
     # off again: sink and links go
     st = core.load_state()
     st["mic"]["soundboard"] = False

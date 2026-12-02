@@ -14,9 +14,9 @@ from the GUI / --import-sounds are copied into ~/.config/conduit/sounds so the l
 self-contained.  A soundboard pack (export / import) is a .zip of those files plus
 conduit-soundboard.json.
 
-Volumes multiply: the sound's own volume x the library's master volume x the device's
-soundboard volume (each device has its own, e.g. 5.0 into the mic, 0.5 into the speaker)
-x --sound-volume.
+Volumes: the sound's own volume x the library's master volume x --sound-volume is baked into
+the audio by ffmpeg; each device's soundboard volume (e.g. 5.0 into the mic, 0.5 into the
+speaker) is the volume of that device's soundboard sink, set by the daemon -- it applies live.
 
 Command line (also see `conduit --help`):
     conduit --soundboard=mic --sound="Airhorn"
@@ -232,14 +232,30 @@ def _player_name(box) -> str:
 
 
 def play_commands(path, box, volume=1.0) -> list:
-    """[cmd] or [decoder, player] -- the second when libsndfile can't read the format."""
+    """[cmd] or [decoder, player].
+
+    The gain is put into the audio itself by ffmpeg (`-af volume=`): pw-play's --volume is
+    only applied once its stream is already streaming (the start of a short sound plays at
+    full level) and WirePlumber's stream-volume restore can override it.  Without ffmpeg,
+    pw-play --volume is the fallback.  The device's own soundboard volume is not in here:
+    it is the soundboard sink's volume, set by the daemon."""
     target = core.soundboard_node_name(box)
     props = (f'{{ node.name = "{_player_name(box)}" media.name = "Soundboard: {Path(path).stem}" '
-             'node.dont-reconnect = true media.role = "Production" }')
-    play = ["pw-play", "--target", target, "--volume", f"{max(0.0, volume):.3f}", "-P", props]
-    if Path(path).suffix.lower() in SNDFILE_EXTS or not shutil.which("ffmpeg"):
-        return [play + [str(path)]]
-    return [["ffmpeg", "-v", "error", "-nostdin", "-i", str(path), "-f", "wav", "-"], play + ["-"]]
+             'node.dont-reconnect = true media.role = "Production" '
+             'state.restore-props = false state.restore-target = false }')
+    volume = max(0.0, float(volume))
+    play = ["pw-play", "--target", target, "-P", props]
+    ffmpeg = shutil.which("ffmpeg")
+    plain = Path(path).suffix.lower() in SNDFILE_EXTS
+    if ffmpeg and (abs(volume - 1.0) > 1e-6 or not plain):
+        dec = ["ffmpeg", "-v", "error", "-nostdin", "-i", str(path)]
+        if abs(volume - 1.0) > 1e-6:
+            dec += ["-af", f"volume={volume:.4f}"]
+        # raw float PCM: a WAV header written to a pipe has no real length, which not every
+        # reader accepts -- raw with the format spelled out on both sides always works
+        return [dec + ["-f", "f32le", "-acodec", "pcm_f32le", "-ac", "2", "-ar", "48000", "-"],
+                play + ["--raw", "--format", "f32", "--rate", "48000", "--channels", "2", "-"]]
+    return [play + ["--volume", f"{volume:.3f}", str(path)]]
 
 
 def play(path, box, volume=1.0, wait=False):
@@ -376,7 +392,7 @@ def cli(args) -> int:
             boxes = [b for b in boxes if b not in missing]
             if not boxes:
                 return 1
-        procs = [play(path, b, volume * core.soundboard_volume(state, b), wait=False) for b in boxes]
+        procs = [play(path, b, volume, wait=False) for b in boxes]
         if args.wait:
             for p in procs:
                 p.wait()

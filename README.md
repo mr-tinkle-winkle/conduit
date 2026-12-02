@@ -371,9 +371,11 @@ Conduit.
 - **A volume per device**: the box next to each device under **Play
   into** (or **Soundboard Volume…** in its hub menu) sets how loud the
   soundboard plays into that device, 0 to 10 -- e.g. 5.00 into the mic
-  and 0.50 into the speaker you monitor on. The command line uses the
-  same volumes. A sound's volume, the master volume, the device's volume
-  and `--sound-volume` multiply
+  and 0.50 into the speaker you monitor on (the same scale as Conduit's
+  other volumes). It is the volume of that device's soundboard sink, so
+  it also changes sounds that are already playing, and the command line
+  uses it too. A sound's own volume, the master volume and
+  `--sound-volume` are baked into the audio by ffmpeg as it plays
 - **Soundboard** (toolbar) opens the pads: click to play into every
   ticked device; right-click a pad to play into one device only, rename
   it, set its volume, **Copy Command** (for a hotkey) or remove it.
