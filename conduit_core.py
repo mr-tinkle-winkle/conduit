@@ -143,7 +143,9 @@ _CHANNEL_INDEX = {"FL": 0, "FR": 1, "FC": 2, "LFE": 3, "RL": 4, "RR": 5, "SL": 6
 # How quickly the daemon notices new audio things.
 #   instant  react to PipeWire's own change events (a new stream is linked within a few tens of ms)
 #   poll_ms  how often it ALSO re-checks on a timer -- the only mechanism when instant is off
-DEFAULT_DAEMON = {"instant": True, "poll_ms": 2000, "restart_helpers": 0}   # bump to restart EQ / NS
+DEFAULT_DAEMON = {"instant": True, "poll_ms": 2000, "restart_helpers": 0,   # bump to restart EQ / NS
+                  "volume_memory": True,     # remember device volumes, put them back after reboots
+                  "volume_locks": []}        # node names whose volume is held (undo any change)
 POLL_CHOICES_MS = (100, 250, 500, 1000, 2000, 5000)
 POLL_MIN_MS, POLL_MAX_MS = 50, 60000
 
@@ -160,6 +162,9 @@ def _norm_daemon(raw) -> dict:
             out["restart_helpers"] = int(raw.get("restart_helpers", 0))
         except (TypeError, ValueError):
             pass
+        out["volume_memory"] = bool(raw.get("volume_memory", True))
+        locks = raw.get("volume_locks")
+        out["volume_locks"] = sorted({x for x in locks if isinstance(x, str) and x}) if isinstance(locks, list) else []
     return out
 
 
@@ -905,8 +910,10 @@ def build_graph(dump) -> dict:
             props = info.get("props") or {}
             name = props.get("node.name") or ""
             ours = name in OUR_FIXED_NAMES or name.startswith(OUR_PREFIXES)
+            # volume / mute / controls: our nodes, and devices (volume memory)
+            device = str(props.get("media.class", "")).startswith(("Audio/Sink", "Audio/Source"))
             nodes[obj["id"]] = Node(obj["id"], props, info.get("state") or "",
-                                    info.get("params") if ours else None)
+                                    info.get("params") if ours or device else None)
     for obj in dump:
         if obj.get("type") == "PipeWire:Interface:Port":
             info = obj.get("info") or {}
@@ -995,6 +1002,21 @@ def is_producer(node: Node) -> bool:
 
 def is_consumer(node: Node) -> bool:
     return not node.is_ours and len(node.input_ports) > 0
+
+
+def remembers_volume(state: dict, node: Node) -> bool:
+    """Device volumes the daemon remembers and restores (what KDE Plasma's volume applet
+    shows): real sinks / sources, plus Conduit's own devices while their Conduit volume is
+    1.0 ("leave it alone") -- Plasma's slider for the default output is the Virtual Speaker's.
+    Not app streams (WirePlumber restores those per app) or Conduit's internal nodes."""
+    if not node.media_class.startswith(("Audio/Sink", "Audio/Source")):
+        return False
+    if not node.is_ours:
+        return True
+    hubs = {VIRTUAL_SPEAKER: state["speaker"], VIRTUAL_MIC: state["mic"]}
+    hubs.update({custom_node_name(c["id"]): c for c in state["custom"]["conduits"]})
+    hub = hubs.get(node.name)
+    return hub is not None and float(hub.get("volume", 1.0)) == 1.0
 
 
 def is_hardware_sink(node: Node) -> bool:

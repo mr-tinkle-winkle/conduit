@@ -359,6 +359,26 @@ The window is a response graph, 20 Hz – 20 kHz against gain in dB:
   the harder it is working
 - **Listen** plays the device through your speakers while you tune it
 
+### Volume memory
+
+KDE Plasma's device volumes sometimes come back wrong after a reboot (or
+jump on their own when a device re-appears). The daemon remembers every
+device's volume and mute -- the ones Plasma's volume applet shows: your
+real outputs and inputs, and Conduit's Virtual Speaker / Mic (Plasma's
+main slider) while their Conduit volume is 1.0 -- in
+`~/.config/conduit/.volume_memory.json`, and puts them back:
+
+- when a device appears (boot, profile switch, Bluetooth reconnect) it
+  gets its remembered volume, and is held there for a few seconds so
+  WirePlumber's own late restore can't win
+- any change after that (Plasma's slider, the volume keys) is yours and
+  is remembered
+- **Lock Volume** (right-click a device or hub) also undoes changes
+  nobody asked for while the device is running -- unlock it to change it
+- turn it all off in the **Polling** menu: *Remember device volumes*
+
+App streams aren't touched (WirePlumber restores those per app).
+
 ### Soundboard
 
 A library of sounds you can play *into* any Conduit device -- the Virtual

@@ -403,10 +403,11 @@ def test_master_volume_and_cache():
     check(pw.volumes.get(ids["vspk"]) == 2.0, "master volume applied")
     st["speaker"]["volume"] = 1.0
     core.save_state(st)
-    cycles(pw, 2)          # a fresh runtime: remembered across a restart
+    rt = cycles(pw, 2)     # a fresh runtime: remembered across a restart
     check(pw.volumes.get(ids["vspk"]) == 1.0, "going back to 1.0 resets the device (it used to stay boosted)")
-    pw.volumes[ids["vspk"]] = 0.7     # the user's own wpctl change is then left alone
-    cycles(pw, 2)
+    cycles(pw, 4, rt)
+    pw.volumes[ids["vspk"]] = 0.7     # the user's own wpctl change is then left alone (and remembered)
+    cycles(pw, 2, rt)
     check(pw.volumes.get(ids["vspk"]) == 0.7, "at 1.0 the device's own volume is left alone")
     # link cache is by name: a stale id-based cache is ignored
     core.LINK_CACHE_FILE.write_text(json.dumps([[ids["spotify"], ids["vspk"]]]))
@@ -536,7 +537,67 @@ def test_soundboard_routing():
     check(not plan.loops, "no loops from the soundboard")
 
 
+def test_volume_memory():
+    """Device volumes (what Plasma's volume applet shows) survive reboots / resets."""
+    print("-- volume memory")
+    use_tmp_config()
+    pw, ids = standard_graph()
+    pw.install(core, daemon)
+    core.save_state(core.default_state())
+    rt = cycles(pw, 2)
+    ry = ids["ryzen_sink"]
+    pw.volumes[ry] = 0.42                        # the user drags Plasma's slider
+    pw.mutes[ids["ryzen_src"]] = True
+    cycles(pw, 6, rt)                            # past the start-up hold
+    mem = json.loads((core.CONFIG_DIR / daemon.VOLUME_MEMORY_FILE_NAME).read_text())
+    check(abs(mem["alsa_output.ryzen"]["volume"] - 0.42) < 1e-3 and mem["alsa_input.ryzen"]["mute"],
+          "a volume / mute change is remembered")
+    check("conduit_virtual_speaker" in mem, "the Virtual Speaker's volume (Plasma's main slider) is remembered too")
+    # "reboot": the device comes back as a new node at WirePlumber's default volume, daemon restarts
+    props = dict(pw.nodes[ry]["props"])
+    pw.remove_node(ry)
+    ry2 = pw.add_node(props["node.name"], props["node.description"], "Audio/Sink", ins=["FL", "FR"], outs=["FL", "FR"])
+    pw.volumes[ry2] = 1.0
+    rt = cycles(pw, 1, new_runtime(pw))
+    check(abs(pw.volumes[ry2] - 0.42) < 1e-3, f"after a restart the device's volume is put back ({pw.volumes[ry2]})")
+    pw.volumes[ry2] = 0.4                        # WirePlumber restores something stale a moment later
+    cycles(pw, 1, rt)
+    check(abs(pw.volumes[ry2] - 0.42) < 1e-3, "a reset right after it appears is undone")
+    cycles(pw, 5, rt)
+    pw.volumes[ry2] = 0.6                        # later: a real change by the user
+    cycles(pw, 2, rt)
+    check(abs(pw.volumes[ry2] - 0.6) < 1e-3, "a later change is the user's and stays")
+    rt.volumes.save(1e12)
+    mem = json.loads((core.CONFIG_DIR / daemon.VOLUME_MEMORY_FILE_NAME).read_text())
+    check(abs(mem["alsa_output.ryzen"]["volume"] - 0.6) < 1e-3, "...and is remembered")
+    # lock: changes nobody asked for are undone
+    st = core.load_state()
+    st["daemon"]["volume_locks"] = ["alsa_output.ryzen"]
+    core.save_state(st)
+    pw.volumes[ry2] = 1.0
+    cycles(pw, 1, rt)
+    check(abs(pw.volumes[ry2] - 0.6) < 1e-3, "a locked volume snaps back")
+    # Conduit-owned volumes are left to Conduit
+    st = core.load_state()
+    st["speaker"]["volume"] = 2.0
+    st["daemon"]["volume_locks"] = []
+    core.save_state(st)
+    vs = ids["vspk"]
+    cycles(pw, 2, rt)
+    check(not core.remembers_volume(st, core.Snapshot(pw.dump()).nodes[vs]), "a hub volume set in Conduit isn't fought over")
+    # off
+    st = core.load_state()
+    st["daemon"]["volume_memory"] = False
+    core.save_state(st)
+    pw.remove_node(ry2)
+    ry3 = pw.add_node(props["node.name"], props["node.description"], "Audio/Sink", ins=["FL", "FR"], outs=["FL", "FR"])
+    pw.volumes[ry3] = 1.0
+    cycles(pw, 2, rt)
+    check(pw.volumes[ry3] == 1.0, "with volume memory off nothing is restored")
+
+
 if __name__ == "__main__":
+    test_volume_memory()
     test_soundboard_routing()
     test_restart_helpers()
     test_loop_through_other_apps_loopbacks()

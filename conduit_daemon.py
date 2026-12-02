@@ -76,6 +76,7 @@ VOLUME_TOLERANCE = 0.006
 _RNNOISE_LADSPA_PATH = os.environ.get("CONDUIT_RNNOISE_LADSPA_PATH")
 _HELPER_CONFIG_DIR = Path(tempfile.gettempdir()) / "conduit-helpers"
 MASTER_CACHE_FILE_NAME = ".master_cache.json"
+VOLUME_MEMORY_FILE_NAME = ".volume_memory.json"
 
 
 def log(msg: str) -> None:
@@ -645,6 +646,109 @@ class EventEngine:
 # main
 # ---------------------------------------------------------------------------
 
+class VolumeMemory:
+    """Remembers the volume and mute of every device (as KDE Plasma's volume applet shows them)
+    and puts them back when the device appears again -- after a reboot, a profile switch, a
+    Bluetooth reconnect, WirePlumber restoring something stale.
+
+    - a device seen for the first time in this run is *restored* (if remembered) and, for
+      RESTORE_S seconds, held there: WirePlumber applies its own idea of the volume a moment
+      after a node appears, and that must not win
+    - after that, a change is the user's (Plasma's slider, volume keys) and is remembered --
+      unless the device's volume is locked (daemon.volume_locks), then it is undone
+    Stored in ~/.config/conduit/.volume_memory.json by node name."""
+    RESTORE_S = 8.0
+    TOLERANCE = 0.005
+    SAVE_EVERY_S = 1.0
+
+    def __init__(self, path=None):
+        self.path = path
+        self.mem = {}
+        self.first_seen = {}      # node id -> monotonic time it appeared
+        self.restoring = set()    # node ids that appeared with a remembered volume (held a while)
+        self.hub_vol = {}         # Conduit node name -> its Conduit volume last cycle
+        self.quiet_until = {}     # node name -> ignore until (Conduit just set its volume itself)
+        self.dirty = False
+        self.saved_at = 0.0
+        self._loaded = False
+
+    def _file(self):
+        return self.path or (core.CONFIG_DIR / VOLUME_MEMORY_FILE_NAME)
+
+    def load(self):
+        self._loaded = True
+        try:
+            raw = json.loads(self._file().read_text())
+        except (OSError, ValueError):
+            raw = {}
+        self.mem = {k: v for k, v in raw.items() if isinstance(v, dict) and isinstance(v.get("volume"), (int, float))}
+
+    def save(self, now):
+        if not self.dirty or now - self.saved_at < self.SAVE_EVERY_S:
+            return
+        try:
+            core.atomic_write_json(self._file(), self.mem)
+            self.dirty = False
+            self.saved_at = now
+        except OSError:
+            pass
+
+    def _differs(self, node, want):
+        return (abs(node.volume - want["volume"]) > self.TOLERANCE
+                or (node.mute is not None and bool(node.mute) != bool(want.get("mute", False))))
+
+    def _apply(self, node, want):
+        run(["wpctl", "set-volume", str(node.id), f"{want['volume']:.4f}"])
+        if node.mute is not None and bool(node.mute) != bool(want.get("mute", False)):
+            run(["wpctl", "set-mute", str(node.id), "1" if want.get("mute") else "0"])
+
+    def sync(self, state, snap, now=None):
+        now = time.monotonic() if now is None else now
+        cfg = state.get("daemon") or {}
+        if not cfg.get("volume_memory", True):
+            return
+        if not self._loaded:
+            self.load()
+        locks = set(cfg.get("volume_locks") or [])
+        for nid in [k for k in self.first_seen if k not in snap.nodes]:
+            del self.first_seen[nid]
+            self.restoring.discard(nid)
+        # a Conduit hub whose Conduit volume just changed: the daemon itself is moving that
+        # node's volume (master volume / back to 1.0) -- not a change to remember or undo
+        hubs = {core.VIRTUAL_SPEAKER: state["speaker"], core.VIRTUAL_MIC: state["mic"]}
+        hubs.update({core.custom_node_name(c["id"]): c for c in state["custom"]["conduits"]})
+        for name, hub in hubs.items():
+            v = float(hub.get("volume", 1.0))
+            if name in self.hub_vol and self.hub_vol[name] != v:
+                self.quiet_until[name] = now + 4.0
+            self.hub_vol[name] = v
+        for node in snap.nodes.values():
+            if node.volume is None or not core.remembers_volume(state, node):
+                continue
+            if now < self.quiet_until.get(node.name, -1.0):
+                continue
+            want = self.mem.get(node.name)
+            new = node.id not in self.first_seen
+            if new:
+                self.first_seen[node.id] = now
+                if want is not None:
+                    self.restoring.add(node.id)
+            holding = node.id in self.restoring and now - self.first_seen[node.id] < self.RESTORE_S
+            if want is not None and (holding or node.name in locks):
+                if self._differs(node, want):
+                    if new or node.name in locks:
+                        why = "restoring" if new else "holding locked"
+                        log(f"volume: {why} {node.display_label!r} at {want['volume']:.2f}"
+                            + (" (muted)" if want.get("mute") else ""))
+                    self._apply(node, want)
+                continue
+            cur = {"volume": round(float(node.volume), 4), "mute": bool(node.mute)}
+            if want is None or self._differs(node, want):
+                self.mem[node.name] = {**cur, "label": node.display_label}
+                self.dirty = True
+        self.save(now)
+
+
 class Runtime:
     def __init__(self):
         self.loops = set()
@@ -653,6 +757,7 @@ class Runtime:
         self.helpers = Helpers()
         self.applied = Applied()
         self.eq = EqControl()
+        self.volumes = VolumeMemory()
 
 
 def print_inventory(snap):
@@ -707,6 +812,7 @@ def run_cycle(state, snap, rt, slow=True, now=None):
     rt.eq.sync(state, snap, rt.helpers, now)
     enforce_defaults(snap, plan.mic_default, slow)
     enforce_master_controls(state, snap, rt.applied, slow)
+    rt.volumes.sync(state, snap, now)
     fired = rt.events.step(state, snap, now)
     return EventEngine.apply(state, fired) if fired else False
 

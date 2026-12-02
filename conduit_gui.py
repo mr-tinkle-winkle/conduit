@@ -337,6 +337,14 @@ class ConduitWindow(QMainWindow):
             a.setCheckable(True)
             a.setChecked(cfg["poll_ms"] == ms)
             a.triggered.connect(lambda _=False, m=ms: change(poll_ms=m))
+        menu.addSeparator()
+        a = menu.addAction("Remember device volumes (put them back after a reboot)")
+        a.setCheckable(True)
+        a.setChecked(bool(cfg.get("volume_memory", True)))
+        a.setToolTip("The daemon remembers every device's volume and mute (what Plasma's volume applet shows) "
+                     "and restores them when the device comes back.  Right-click a device → Lock Volume "
+                     "to also undo changes nobody asked for.")
+        a.triggered.connect(lambda on: change(volume_memory=bool(on)))
         menu.exec(self.poll_btn.mapToGlobal(self.poll_btn.rect().bottomLeft()))
 
     def _set_animations(self, on):

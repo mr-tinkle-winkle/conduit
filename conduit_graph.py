@@ -1566,6 +1566,7 @@ class GraphEditor(QWidget):
             menu.addAction("Equaliser…" + ("  ●" if core.eq_enabled(st, it.box) else ""),
                            lambda: QTimer.singleShot(0, lambda: self._open_eq(it.box)))
             self._listen_action(menu, it.cell_id)
+            self._lock_volume_action(menu, it.cell_id)
             if not it.is_ns:
                 sb = menu.addAction("Soundboard")
                 sb.setCheckable(True)
@@ -1600,6 +1601,7 @@ class GraphEditor(QWidget):
         menu.addAction("Add Event…" + (f"  ({n})" if n else ""), lambda: QTimer.singleShot(0, lambda: self.open_events(cid)))
         menu.addAction(f"Volume…  ({dlg.format_volume(cell['volume'])})", lambda: QTimer.singleShot(0, lambda: self._cell_volume(cid)))
         self._listen_action(menu, cid)
+        self._lock_volume_action(menu, cid)
         menu.addAction("Recolor…", lambda: QTimer.singleShot(0, lambda: self._cell_color(cid)))
         if cell.get("color"):
             menu.addAction("Reset Colour", lambda: self._set_cell(cid, color=None))
@@ -1616,6 +1618,36 @@ class GraphEditor(QWidget):
         menu.addSeparator()
         menu.addAction("Delete", lambda: self._delete_cell(cid))
         self._exec_menu(menu, gpos)
+
+    def volume_lock_nodes(self, cell_id) -> list:
+        """Node names of a cell / hub whose volume the daemon remembers (and can lock)."""
+        st, snap = self.c.state, self.c.snap
+        names = []
+        for side in ("in", "out"):
+            for n in core.cell_nodes(st, cell_id, side, snap):
+                if core.remembers_volume(st, n) and n.name not in names:
+                    names.append(n.name)
+        return names
+
+    def _lock_volume_action(self, menu, cell_id):
+        names = self.volume_lock_nodes(cell_id)
+        cfg = self.c.state.get("daemon") or core.DEFAULT_DAEMON
+        if not names or not cfg.get("volume_memory", True):
+            return None
+        locks = set(cfg.get("volume_locks") or [])
+        a = menu.addAction("Lock Volume")
+        a.setCheckable(True)
+        a.setChecked(all(n in locks for n in names))
+        a.setToolTip("Hold this device at its current volume: any change (Plasma, an app, a reset) is undone")
+        a.triggered.connect(lambda on: self.set_volume_lock(names, bool(on)))
+        return a
+
+    def set_volume_lock(self, names, on):
+        d = self.c.state.setdefault("daemon", dict(core.DEFAULT_DAEMON))
+        locks = set(d.get("volume_locks") or [])
+        locks = locks | set(names) if on else locks - set(names)
+        d["volume_locks"] = sorted(locks)
+        self.c.commit()
 
     def set_soundboard(self, box, on):
         hub = core.hub_config(self.c.state, box)
