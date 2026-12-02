@@ -4,7 +4,8 @@ play into, and the library's import / export.
 
   Play into   one checkbox per device (Virtual Mic, Virtual Speaker, each Custom Conduit) --
               the same "Soundboard" option as the device's menu / List header; a pad plays into
-              every ticked device
+              every ticked device -- and a volume per device (e.g. 5.00 into the mic, 0.50 into
+              the speaker you monitor on)
   Pads        click: play · right-click: play into one device, rename, volume, copy the
               command line (for a hotkey), remove · drop audio files on the window to add them
   Add / Import Pack / Export Pack / Stop all / master volume
@@ -48,6 +49,7 @@ class SoundboardDialog(kit.ThemedDialog):
         dev.addStretch(1)
         self.lay.addLayout(dev)
         self.dev_boxes: dict = {}
+        self.dev_vols: dict = {}
 
         # -- tools
         tools = QHBoxLayout()
@@ -136,18 +138,34 @@ class SoundboardDialog(kit.ThemedDialog):
                 w = self.dev_row.takeAt(0).widget()
                 if w is not None:
                     w.deleteLater()
-            self.dev_boxes = {}
+            self.dev_boxes, self.dev_vols = {}, {}
             for box in boxes:
                 cb = kit.CustomCheckBox(core.box_label(st, box))
                 cb.toggled.connect(lambda on, b=box: self._toggle_device(b, on))
+                vol = kit.CustomDoubleSpinBox()
+                vol.setRange(0.0, core.SOUNDBOARD_VOLUME_MAX)
+                vol.setDecimals(2)
+                vol.setSingleStep(0.1)
+                vol.setFixedWidth(74)
+                vol.valueChanged.connect(lambda v, b=box: self._device_volume(b, v))
                 self.dev_row.addWidget(cb)
+                self.dev_row.addWidget(vol)
+                self.dev_row.addSpacing(6)
                 self.dev_boxes[box] = cb
+                self.dev_vols[box] = vol
         self._sync_devices()
 
     def _sync_devices(self, *_):
         st, snap = self.c.state, self.c.snap
         for box, cb in self.dev_boxes.items():
             on = core.soundboard_on(st, box)
+            vol = self.dev_vols[box]
+            vol.blockSignals(True)
+            vol.setValue(core.soundboard_volume(st, box))
+            vol.blockSignals(False)
+            vol.setEnabled(on)
+            vol.setToolTip(f"How loud the soundboard plays into {core.box_label(st, box)} "
+                           "(multiplier: 1.00 = as is, up to 10)")
             cb.blockSignals(True)
             cb.setChecked(on)
             cb.setText(core.box_label(st, box))
@@ -161,6 +179,12 @@ class SoundboardDialog(kit.ThemedDialog):
         hub = core.hub_config(self.c.state, box)
         if hub and bool(hub.get("soundboard")) != on:
             hub["soundboard"] = on
+            self._commit()
+
+    def _device_volume(self, box, v):
+        hub = core.hub_config(self.c.state, box)
+        if hub is not None and abs(float(hub.get("soundboard_volume", 1.0)) - v) > 1e-9:
+            hub["soundboard_volume"] = round(float(v), 3)
             self._commit()
 
     def targets(self) -> list:
@@ -233,7 +257,7 @@ class SoundboardDialog(kit.ThemedDialog):
                 down.append(core.box_label(self.c.state, box))
                 continue
             try:
-                p = sbm.play(path, box, vol)
+                p = sbm.play(path, box, vol * core.soundboard_volume(self.c.state, box))
             except OSError as e:
                 self.status.setText(f"Couldn't play {s['name']}: {e}")
                 return

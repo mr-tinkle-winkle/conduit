@@ -107,6 +107,18 @@ check(core.load_state()["mic"]["soundboard"], "...and turns the mic's soundboard
 rc = run("--soundboard=mic,Game Mix", f"--sound={bruh}", "--sound-volume=0.5")
 check(rc == 0 and played[-2:] == [("bruh.wav", "mic", 0.5), ("bruh.wav", f"custom.{gm['id']}", 0.5)],
       "--sound takes a file; several devices; --sound-volume")
+st = core.load_state()
+st["mic"]["soundboard_volume"] = 5.0; st["custom"]["conduits"][0]["soundboard_volume"] = 0.5
+core.save_state(st)
+rc = run("--soundboard=mic,Game Mix", "--sound=bruh")
+check(rc == 0 and played[-2:] == [("bruh.wav", "mic", 5.0), ("bruh.wav", f"custom.{gm['id']}", 0.5)],
+      "each device plays at its own soundboard volume (mic 5.00, Game Mix 0.50)")
+st = core.load_state()
+check(core.soundboard_volume(st, "mic") == 5.0 and core.soundboard_volume(st, "speaker") == 1.0, "soundboard volume per device is saved")
+st["mic"]["soundboard_volume"] = 99
+check(core.normalize(st)["mic"]["soundboard_volume"] == core.SOUNDBOARD_VOLUME_MAX, "...capped at 10")
+st["mic"]["soundboard_volume"] = 1.0; st["custom"]["conduits"][0]["soundboard_volume"] = 1.0
+core.save_state(st)
 rc = run("--sound=bruh")
 check(rc == 0 and sorted(b for _n, b, _v in played[-2:]) == sorted(["mic", f"custom.{gm['id']}"]),
       "no --soundboard: every device whose soundboard is on")
@@ -135,14 +147,20 @@ c.set_snapshot(core.Snapshot(pw.dump()))
 dlg = sbv.SoundboardDialog(c); dlg.show(); QTest.qWait(80)
 check(set(dlg.dev_boxes) == set(core.all_boxes(c.state)) and dlg.dev_boxes["mic"].isChecked()
       and not dlg.dev_boxes["speaker"].isChecked(), "Play into: a checkbox per device, showing its soundboard option")
+check(not dlg.dev_vols["speaker"].isEnabled() and dlg.dev_vols["mic"].isEnabled(), "a volume per device (enabled when ticked)")
 dlg.dev_boxes["speaker"].setChecked(True); QTest.qWait(30)
 check(c.state["speaker"]["soundboard"], "ticking Speaker turns its soundboard on")
+dlg.dev_vols["mic"].setValue(5.0); dlg.dev_vols["speaker"].setValue(0.5); QTest.qWait(30)
+check(c.state["mic"]["soundboard_volume"] == 5.0 and c.state["speaker"]["soundboard_volume"] == 0.5,
+      "the volume boxes set each device's soundboard volume")
 check(len(dlg.pads) == len(c.state["soundboard"]["sounds"]), f"a pad per sound ({len(dlg.pads)})")
 played.clear()
 sid = next(s["id"] for s in c.state["soundboard"]["sounds"] if s["name"] == "bruh")
 QTest.mouseClick(dlg.pads[sid], Qt.LeftButton); QTest.qWait(30)
 check(sorted(b for _n, b, _v in played) == ["custom.%d" % gm["id"], "mic", "speaker"] or
       sorted(b for _n, b, _v in played) == ["mic", "speaker"], f"clicking a pad plays into the ticked devices ({played})")
+vols = {b: v for _n, b, v in played}
+check(vols.get("mic") == 5.0 and vols.get("speaker") == 0.5, f"...each at its own volume ({vols})")
 check("--soundboard=" in dlg.command_for(sid) and '--sound="bruh"' in dlg.command_for(sid), "Copy Command gives the CLI line")
 n0 = len(c.state["soundboard"]["sounds"])
 md = QMimeData(); md.setUrls([QUrl.fromLocalFile(str(horn))])

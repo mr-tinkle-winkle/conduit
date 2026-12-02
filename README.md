@@ -368,6 +368,12 @@ Conduit.
 - **Turn it on per device**: the **Soundboard** checkbox in a device's
   List header, **Soundboard** in its hub menu on the graph, or the
   **Play into** checkboxes at the top of the Soundboard window
+- **A volume per device**: the box next to each device under **Play
+  into** (or **Soundboard Volume…** in its hub menu) sets how loud the
+  soundboard plays into that device, 0 to 10 -- e.g. 5.00 into the mic
+  and 0.50 into the speaker you monitor on. The command line uses the
+  same volumes. A sound's volume, the master volume, the device's volume
+  and `--sound-volume` multiply
 - **Soundboard** (toolbar) opens the pads: click to play into every
   ticked device; right-click a pad to play into one device only, rename
   it, set its volume, **Copy Command** (for a hotkey) or remove it.

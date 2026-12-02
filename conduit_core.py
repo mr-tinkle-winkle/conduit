@@ -197,9 +197,9 @@ def default_state() -> dict:
     return {
         "version": SCHEMA_VERSION,
         "speaker": {"enabled": True, "volume": 1.0, "muted": False, "eq": conduit_eq.default_eq(),
-                    "soundboard": False},
+                    "soundboard": False, "soundboard_volume": 1.0},
         "mic": {"enabled": True, "volume": 1.0, "muted": False, "noise_suppression": "none",
-                "eq": conduit_eq.default_eq(), "soundboard": False},
+                "eq": conduit_eq.default_eq(), "soundboard": False, "soundboard_volume": 1.0},
         "custom": {"next_id": 1, "conduits": []},
         "soundboard": default_soundboard(),
         "daemon": dict(DEFAULT_DAEMON),
@@ -479,7 +479,7 @@ def migrate_v1(data: dict) -> dict:
             "as_speaker": bool(c.get("as_speaker", True)), "as_microphone": bool(c.get("as_microphone", False)),
             "mic_noise_suppression": method if method in NOISE_SUPPRESSION_METHODS else "none",
             "volume": _valid_float(c.get("volume")), "muted": bool(c.get("muted", False)),
-            "eq": conduit_eq.default_eq(), "soundboard": False,
+            "eq": conduit_eq.default_eq(), "soundboard": False, "soundboard_volume": 1.0,
         })
         box = f"custom.{cid}"
         hub_lists(box, hub_custom(cid), hub_custom(cid), _migrate_v1_items(c.get("inputs")),
@@ -505,6 +505,7 @@ def normalize(data) -> dict:
         st[hub]["muted"] = bool(st[hub].get("muted", False))
         st[hub]["eq"] = conduit_eq.norm_eq(src.get("eq"))
         st[hub]["soundboard"] = bool(src.get("soundboard", False))
+        st[hub]["soundboard_volume"] = soundboard_volume_value(src.get("soundboard_volume"))
     if st["mic"].get("noise_suppression") not in NOISE_SUPPRESSION_METHODS:
         st["mic"]["noise_suppression"] = "none"
 
@@ -523,7 +524,8 @@ def normalize(data) -> dict:
             "mic_noise_suppression": method if method in NOISE_SUPPRESSION_METHODS else "none",
             "volume": _valid_float(c.get("volume")), "muted": bool(c.get("muted", False)),
             "eq": conduit_eq.norm_eq(c.get("eq")),
-            "soundboard": bool(c.get("soundboard", False))})
+            "soundboard": bool(c.get("soundboard", False)),
+            "soundboard_volume": soundboard_volume_value(c.get("soundboard_volume"))})
     nid = custom.get("next_id")
     st["custom"]["next_id"] = nid if isinstance(nid, int) and nid > max_id else max_id + 1
     st["soundboard"] = norm_soundboard(data.get("soundboard"))
@@ -636,6 +638,19 @@ def hub_config(state: dict, box: str) -> dict:
     if box in ("speaker", "mic"):
         return state[box]
     return conduit_by_box(state, box) or {}
+
+
+SOUNDBOARD_VOLUME_MAX = 10.0
+
+
+def soundboard_volume_value(v) -> float:
+    return max(0.0, min(SOUNDBOARD_VOLUME_MAX, _valid_float(v)))
+
+
+def soundboard_volume(state: dict, box: str) -> float:
+    """How loud the soundboard plays into this device (multiplier; each device has its own,
+    e.g. 5.0 into the mic and 0.5 into the speaker you monitor on)."""
+    return soundboard_volume_value(hub_config(state, box).get("soundboard_volume", 1.0))
 
 
 def soundboard_on(state: dict, box: str) -> bool:
@@ -762,7 +777,7 @@ def add_conduit(state: dict, name: str | None = None) -> dict:
     state["custom"]["next_id"] += 1
     c = {"id": cid, "name": name or f"Custom Conduit {cid}", "enabled": True, "as_speaker": True,
          "as_microphone": False, "mic_noise_suppression": "none", "volume": 1.0, "muted": False,
-         "eq": conduit_eq.default_eq(), "soundboard": False}
+         "eq": conduit_eq.default_eq(), "soundboard": False, "soundboard_volume": 1.0}
     state["custom"]["conduits"].append(c)
     return c
 

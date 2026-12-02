@@ -1572,6 +1572,8 @@ class GraphEditor(QWidget):
                 sb.setChecked(core.soundboard_on(st, it.box))
                 sb.setToolTip("Mix the soundboard's sounds into this device")
                 sb.triggered.connect(lambda on, b=it.box: self.set_soundboard(b, bool(on)))
+                menu.addAction(f"Soundboard Volume ({dlg.format_volume(core.soundboard_volume(st, it.box))})…",
+                               lambda b=it.box: QTimer.singleShot(0, lambda: self._soundboard_volume(b)))
                 menu.addAction("Open Soundboard…", lambda: QTimer.singleShot(0, self.open_soundboard))
             if core.eq_enabled(st, it.box) or core.ns_method(st, it.box) in core.NOISE_SUPPRESSION_METHODS:
                 menu.addAction("Restart EQ / Noise Suppression", self.restart_helpers).setToolTip(
@@ -1619,6 +1621,13 @@ class GraphEditor(QWidget):
         hub = core.hub_config(self.c.state, box)
         if hub and bool(hub.get("soundboard")) != on:
             hub["soundboard"] = on
+            self.c.commit()
+
+    def _soundboard_volume(self, box):
+        v = dlg.ask_volume(self, f"Soundboard volume — {core.box_label(self.c.state, box)}",
+                           core.soundboard_volume(self.c.state, box))
+        if v is not None:
+            core.hub_config(self.c.state, box)["soundboard_volume"] = core.soundboard_volume_value(v)
             self.c.commit()
 
     def open_soundboard(self):

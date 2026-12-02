@@ -14,6 +14,10 @@ from the GUI / --import-sounds are copied into ~/.config/conduit/sounds so the l
 self-contained.  A soundboard pack (export / import) is a .zip of those files plus
 conduit-soundboard.json.
 
+Volumes multiply: the sound's own volume x the library's master volume x the device's
+soundboard volume (each device has its own, e.g. 5.0 into the mic, 0.5 into the speaker)
+x --sound-volume.
+
 Command line (also see `conduit --help`):
     conduit --soundboard=mic --sound="Airhorn"
     conduit --soundboard="mic,speaker" --sound=~/clips/bruh.mp3
@@ -372,7 +376,7 @@ def cli(args) -> int:
             boxes = [b for b in boxes if b not in missing]
             if not boxes:
                 return 1
-        procs = [play(path, b, volume, wait=False) for b in boxes]
+        procs = [play(path, b, volume * core.soundboard_volume(state, b), wait=False) for b in boxes]
         if args.wait:
             for p in procs:
                 p.wait()
