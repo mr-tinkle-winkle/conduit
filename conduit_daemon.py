@@ -74,6 +74,7 @@ MASTER_VOLUME_BOOST_LIMIT = 1000.0
 VOLUME_TOLERANCE = 0.006
 
 _RNNOISE_LADSPA_PATH = os.environ.get("CONDUIT_RNNOISE_LADSPA_PATH")
+_DEEPFILTER_LADSPA_PATH = os.environ.get("CONDUIT_DEEPFILTER_LADSPA_PATH")
 _HELPER_CONFIG_DIR = Path(tempfile.gettempdir()) / "conduit-helpers"
 MASTER_CACHE_FILE_NAME = ".master_cache.json"
 VOLUME_MEMORY_FILE_NAME = ".volume_memory.json"
@@ -258,6 +259,45 @@ context.modules = [
 """
 
 
+def _deepfilter_config(in_name, out_name, description):
+    """DeepFilterNet (nixpkgs' deepfilternet LADSPA plugin): a neural noise suppressor, cleaner
+    than RNNoise on keyboards / fans / voices in the room, at more CPU and ~40 ms of latency.
+    Its model only runs at 48 kHz (the plugin asserts on anything else), so the filter graph is
+    pinned to 48 kHz and PipeWire resamples around it if the graph runs at another rate."""
+    description = sanitize_description(description)
+    return f"""
+context.modules = [
+{_PREREQ_MODULES}    {{ name = libpipewire-module-filter-chain
+        args = {{
+            node.description = "Conduit Noise Suppression (DeepFilterNet) - {description}"
+            audio.rate = 48000
+            filter.graph = {{
+                nodes = [
+                    {{
+                        type = ladspa
+                        name = deepfilter
+                        plugin = "{_DEEPFILTER_LADSPA_PATH}"
+                        label = deep_filter_stereo
+                        control = {{ "Attenuation Limit (dB)" = 100.0 }}
+                    }}
+                ]
+            }}
+            capture.props = {{
+                node.name = "{in_name}"
+                media.class = Audio/Sink
+                audio.position = [ FL FR ]
+            }}
+            playback.props = {{
+                node.name = "{out_name}"
+                media.class = Audio/Source
+                audio.position = [ FL FR ]
+            }}
+        }}
+    }}
+]
+"""
+
+
 def _webrtc_config(in_name, out_name, description):
     description = sanitize_description(description)
     return f"""
@@ -367,6 +407,12 @@ def sync_helpers(state, helpers):
                             f"(is services.conduit.noiseSuppression.enable on, and rebuilt?)")
                         return None
                     return _rnnoise_config(in_name, out_name, desc)
+                if method == "deepfilter":
+                    if not _DEEPFILTER_LADSPA_PATH:
+                        log(f"can't start DeepFilterNet for {box!r} -- CONDUIT_DEEPFILTER_LADSPA_PATH isn't set "
+                            f"(is services.conduit.noiseSuppression.enable on, and rebuilt?)")
+                        return None
+                    return _deepfilter_config(in_name, out_name, desc)
                 return _webrtc_config(in_name, out_name, desc)
             helpers.ensure(key, method, make)
         if core.eq_enabled(state, box):

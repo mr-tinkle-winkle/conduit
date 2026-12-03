@@ -38,6 +38,7 @@ def use_tmp_config():
 
 CLOCK = [1000.0]
 daemon._RNNOISE_LADSPA_PATH = "/fake/librnnoise_ladspa.so"
+daemon._DEEPFILTER_LADSPA_PATH = "/fake/libdeep_filter_ladspa.so"
 
 
 def new_runtime(pw):
@@ -596,7 +597,39 @@ def test_volume_memory():
     check(pw.volumes[ry3] == 1.0, "with volume memory off nothing is restored")
 
 
+def test_deepfilternet():
+    print("-- DeepFilterNet noise suppression")
+    use_tmp_config()
+    pw, ids = standard_graph()
+    pw.install(core, daemon)
+    st = core.default_state()
+    discord = core.new_cell(st, "Chromium input", "mic")
+    for ch in ("FL", "FR"):
+        core.new_link(st, core.HUB_MIC, ch, discord["id"], ch)
+    core.set_noise_suppression(st, "mic", "deepfilter")
+    core.save_state(st)
+    rt = cycles(pw, 4)
+    nin_name, nout_name = core.noise_processor_names("mic", "deepfilter")
+    nin, nout = pw.node_by_name(nin_name), pw.node_by_name(nout_name)
+    check(nin is not None and nout is not None and "ns:mic:deepfilter" in rt.helpers.procs,
+          "picking DeepFilterNet starts its processor")
+    check(links_between(pw, ids["vmic"], nin) and links_between(pw, nout, ids["chromium_in"]),
+          "mic -> DeepFilterNet -> the app")
+    cfg = daemon._deepfilter_config("a_in", "a_out", "Virtual Mic")
+    check('plugin = "/fake/libdeep_filter_ladspa.so"' in cfg and "label = deep_filter_stereo" in cfg
+          and "audio.rate = 48000" in cfg and '"Attenuation Limit (dB)"' in cfg,
+          "its filter-chain: the LADSPA plugin, stereo, pinned to 48 kHz")
+    check(core.cell_label(core.load_state(), core.NS_MIC) == "Noise Suppression (DeepFilterNet)", "named in the graph")
+    st = core.load_state()
+    core.set_noise_suppression(st, "mic", "rnnoise")
+    core.save_state(st)
+    cycles(pw, 4, rt)
+    check(pw.node_by_name(nin_name) is None and pw.node_by_name(core.noise_processor_names("mic", "rnnoise")[0]) is not None,
+          "switching to RNNoise replaces it")
+
+
 if __name__ == "__main__":
+    test_deepfilternet()
     test_volume_memory()
     test_soundboard_routing()
     test_restart_helpers()

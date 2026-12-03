@@ -15,7 +15,8 @@ from qt_ui_kit.scale_reveal import animate_popup_from_point
 
 import conduit_core as core
 
-NOISE_SUPPRESSION_LABELS = [("none", "None"), ("rnnoise", "RNNoise (better quality)"),
+NOISE_SUPPRESSION_LABELS = [("none", "None"), ("rnnoise", "RNNoise (light, good)"),
+                            ("deepfilter", "DeepFilterNet (best quality, more CPU)"),
                             ("webrtc", "WebRTC (built-in, lower quality)")]
 
 
@@ -120,7 +121,8 @@ def noise_suppression_menu(parent, current: str, on_pick):
 
 
 def noise_suppression_button_text(method: str) -> str:
-    return {"rnnoise": "NS: RNNoise", "webrtc": "NS: WebRTC"}.get(method, "Noise Suppression")
+    return {"rnnoise": "NS: RNNoise", "deepfilter": "NS: DeepFilterNet", "webrtc": "NS: WebRTC"}.get(
+        method, "Noise Suppression")
 
 
 # ---------------------------------------------------------------------------

@@ -47,6 +47,8 @@ let
   # daemon can't discover on its own: where the RNNoise LADSPA plugin
   # actually lives in the Nix store.
   rnnoiseLadspaPath = "${pkgs.rnnoise-plugin.ladspa}/lib/ladspa/librnnoise_ladspa.so";
+  # DeepFilterNet's LADSPA plugin (nixpkgs' deepfilternet packages only the plugin).
+  deepfilterLadspaPath = "${pkgs.deepfilternet}/lib/ladspa/libdeep_filter_ladspa.so";
 
 in
 {
@@ -66,8 +68,8 @@ in
     noiseSuppression = {
       enable = lib.mkEnableOption ''
         the Noise Suppression option in the Virtual Mic / Custom Conduit
-        popups. RNNoise (nixpkgs' rnnoise-plugin) is pulled in
-        automatically; WebRTC noise suppression rides on PipeWire's own
+        popups. RNNoise (nixpkgs' rnnoise-plugin) and DeepFilterNet
+        (nixpkgs' deepfilternet) are pulled in automatically; WebRTC noise suppression rides on PipeWire's own
         echo-cancel module and needs no extra package, but see the
         README for why it's the weaker of the two. Both are created
         fully on-demand by the daemon -- nothing extra exists in your
@@ -185,8 +187,10 @@ in
         Environment = [
           "PYTHONUNBUFFERED=1"
           "PYTHONDONTWRITEBYTECODE=1"
-        ] ++ lib.optional cfg.noiseSuppression.enable
-          "CONDUIT_RNNOISE_LADSPA_PATH=${rnnoiseLadspaPath}";
+        ] ++ lib.optionals cfg.noiseSuppression.enable [
+          "CONDUIT_RNNOISE_LADSPA_PATH=${rnnoiseLadspaPath}"
+          "CONDUIT_DEEPFILTER_LADSPA_PATH=${deepfilterLadspaPath}"
+        ];
       };
     };
   };

@@ -16,7 +16,7 @@ STATE v2 (~/.config/conduit/state.json)
       "version": 2,
       "speaker": {"enabled": true, "volume": 1.0, "muted": false},
       "mic":     {"enabled": true, "volume": 1.0, "muted": false,
-                  "noise_suppression": "none" | "rnnoise" | "webrtc"},
+                  "noise_suppression": "none" | "rnnoise" | "deepfilter" | "webrtc"},
       "custom":  {"next_id": 2, "conduits": [
                    {"id": 1, "name": "Game Mix", "enabled": true,
                     "as_speaker": true, "as_microphone": true,
@@ -121,7 +121,8 @@ HUB_SPEAKER = "hub:speaker"
 HUB_MIC = "hub:mic"
 NS_MIC = "ns:mic"
 
-NOISE_SUPPRESSION_METHODS = ("rnnoise", "webrtc")
+NOISE_SUPPRESSION_METHODS = ("rnnoise", "deepfilter", "webrtc")
+NOISE_SUPPRESSION_NAMES = {"rnnoise": "RNNoise", "deepfilter": "DeepFilterNet", "webrtc": "WebRTC"}
 EVENT_KINDS = ("active", "created", "inactive", "deleted")
 EVENT_KIND_LABELS = {
     "active": "Device becomes Active",
@@ -329,7 +330,7 @@ def hub_display_name(state: dict, cell_id: str) -> str:
     box = box_of_hub(cell_id)
     if cell_id.startswith("ns:"):
         method = ns_method(state, box)
-        return f"Noise Suppression ({'RNNoise' if method == 'rnnoise' else 'WebRTC'})"
+        return f"Noise Suppression ({NOISE_SUPPRESSION_NAMES.get(method, method)})"
     name = box_label(state, box)
     if cell_id.endswith(".mic"):
         return f"{name} (Mic)"

@@ -492,7 +492,12 @@ grabbing a pre-warmed one.
 
 - **RNNoise** — a dedicated neural-network denoiser (needs nixpkgs'
   `rnnoise-plugin` package, pulled in automatically once the option
-  above is enabled). The better-quality option.
+  above is enabled). Light on CPU, good quality.
+- **DeepFilterNet** — a newer neural denoiser (nixpkgs' `deepfilternet`
+  LADSPA plugin, also pulled in by the option). The cleanest of the
+  three on keyboards, fans and other voices in the room, at more CPU
+  than RNNoise and ~40 ms of latency. Its model only runs at 48 kHz:
+  the filter is pinned to 48 kHz and PipeWire resamples around it.
 - **WebRTC** — PipeWire's built-in noise suppression, no extra package
   needed, but per real-world reports noticeably weaker than RNNoise.
   Included as a no-extra-dependency fallback. Each instance still
@@ -546,8 +551,8 @@ hit an error -- bad plugin path, missing library) shows up in this
 same log, since it inherits the daemon's own stdout/stderr rather than
 being silenced. No such line at all means `sync_noise_processors`
 never tried -- check that `services.conduit.noiseSuppression.enable`
-is actually set and rebuilt, and for RNNoise specifically that
-`CONDUIT_RNNOISE_LADSPA_PATH` reached the daemon's environment
+is actually set and rebuilt, and for RNNoise / DeepFilterNet that
+`CONDUIT_RNNOISE_LADSPA_PATH` / `CONDUIT_DEEPFILTER_LADSPA_PATH` reached the daemon's environment
 (`systemctl --user show conduit-daemon -p Environment`).
 
 If `nixos-rebuild` fails on a fresh clone with an error about
