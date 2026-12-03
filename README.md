@@ -498,6 +498,13 @@ grabbing a pre-warmed one.
   three on keyboards, fans and other voices in the room, at more CPU
   than RNNoise and ~40 ms of latency. Its model only runs at 48 kHz:
   the filter is pinned to 48 kHz and PipeWire resamples around it.
+  **Strength** (in the noise suppression menu): Light 6 dB, Medium 12,
+  Strong 24, Very strong 48, Maximum 100 (default), or Custom -- how far
+  it may pull noise down; lower keeps some room tone and sounds more
+  natural. **Tune Strength While Listening…** opens a slider with
+  **Listen** (hear the denoised device on your speakers) and **Original**
+  (A/B against the device before noise suppression); the daemon pushes
+  each change into the running filter live, no restart.
 - **WebRTC** — PipeWire's built-in noise suppression, no extra package
   needed, but per real-world reports noticeably weaker than RNNoise.
   Included as a no-extra-dependency fallback. Each instance still

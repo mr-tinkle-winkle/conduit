@@ -189,7 +189,15 @@ class BoxHeader(QWidget):
                 core.set_noise_suppression(self.c.state, "mic" if self.box == "mic" else self.box, method)
                 self.c.commit()
             QTimer.singleShot(0, apply)      # never rebuild while the menu's exec() is running
-        menu = dlg.noise_suppression_menu(self, core.ns_method(self.c.state, self.box), pick)
+        def strength(v):
+            core.hub_config(self.c.state, self.box)["ns_strength"] = float(v)
+            QTimer.singleShot(0, self.c.commit)
+
+        def tune():
+            import conduit_nstune
+            conduit_nstune.open_tuner(self.window(), self.c, self.box)
+        menu = dlg.noise_suppression_menu(self, core.ns_method(self.c.state, self.box), pick,
+                                          core.ns_strength(self.c.state, self.box), strength, tune)
         menu.exec(self.ns.mapToGlobal(QPoint(0, self.ns.height())))
 
     def _remove(self):

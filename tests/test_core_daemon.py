@@ -620,6 +620,25 @@ def test_deepfilternet():
           and "audio.rate = 48000" in cfg and '"Attenuation Limit (dB)"' in cfg,
           "its filter-chain: the LADSPA plugin, stereo, pinned to 48 kHz")
     check(core.cell_label(core.load_state(), core.NS_MIC) == "Noise Suppression (DeepFilterNet)", "named in the graph")
+    # strength: baked into the config at start, then changed live (no restart)
+    check('"Attenuation Limit (dB)" = 100.0' in daemon._deepfilter_config("a", "b", "x")
+          and '"Attenuation Limit (dB)" = 24.0' in daemon._deepfilter_config("a", "b", "x", 24), "strength in the config")
+    pushes = []
+    real_run = daemon.run
+    daemon.run = lambda cmd, *a, **k: (pushes.append(cmd) if cmd[:2] == ["pw-cli", "set-param"] else None) or real_run(cmd, *a, **k)
+    st = core.load_state()
+    st["mic"]["ns_strength"] = 24.0
+    core.save_state(st)
+    proc = rt.helpers.procs["ns:mic:deepfilter"]["popen"]
+    cycles(pw, 2, rt)
+    daemon.run = real_run
+    sp = [p for p in pushes if "Attenuation Limit" in p[-1]]
+    check(len(sp) == 1 and sp[0][2] == str(pw.node_by_name(nin_name)) and "24.00" in sp[0][-1]
+          and rt.helpers.procs["ns:mic:deepfilter"]["popen"] is proc,
+          f"changing the strength pushes it live, once, without restarting ({len(sp)} pushes)")
+    check(core.ns_strength(core.load_state(), "mic") == 24.0, "strength saved")
+    st = core.load_state(); st["mic"]["ns_strength"] = 500
+    check(core.ns_strength(st, "mic") == 100.0, "...and clamped to 1-100 dB")
     st = core.load_state()
     core.set_noise_suppression(st, "mic", "rnnoise")
     core.save_state(st)

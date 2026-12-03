@@ -292,6 +292,21 @@ def all_boxes(state: dict) -> list[str]:
     return ["speaker", "mic"] + [f"custom.{c['id']}" for c in state["custom"]["conduits"]]
 
 
+DEEPFILTER_STRENGTHS = [(6.0, "Light"), (12.0, "Medium"), (24.0, "Strong"), (48.0, "Very strong"),
+                        (100.0, "Maximum")]
+DEEPFILTER_STRENGTH_MIN, DEEPFILTER_STRENGTH_MAX = 1.0, 100.0
+
+
+def ns_strength(state: dict, box: str) -> float:
+    """DeepFilterNet's strength for a box: its attenuation limit in dB -- how far it may pull
+    noise down (100 = as far as it can; lower keeps some room tone and sounds more natural)."""
+    try:
+        v = float(hub_config(state, box).get("ns_strength", DEEPFILTER_STRENGTH_MAX))
+    except (TypeError, ValueError):
+        v = DEEPFILTER_STRENGTH_MAX
+    return max(DEEPFILTER_STRENGTH_MIN, min(DEEPFILTER_STRENGTH_MAX, v))
+
+
 def ns_method(state: dict, consumer_key: str) -> str:
     if consumer_key == "mic":
         return state["mic"].get("noise_suppression", "none")
@@ -531,7 +546,8 @@ def normalize(data) -> dict:
             "volume": _valid_float(c.get("volume")), "muted": bool(c.get("muted", False)),
             "eq": conduit_eq.norm_eq(c.get("eq")),
             "soundboard": bool(c.get("soundboard", False)),
-            "soundboard_volume": soundboard_volume_value(c.get("soundboard_volume"))})
+            "soundboard_volume": soundboard_volume_value(c.get("soundboard_volume")),
+            **({"ns_strength": c["ns_strength"]} if isinstance(c.get("ns_strength"), (int, float)) else {})})
     nid = custom.get("next_id")
     st["custom"]["next_id"] = nid if isinstance(nid, int) and nid > max_id else max_id + 1
     st["soundboard"] = norm_soundboard(data.get("soundboard"))

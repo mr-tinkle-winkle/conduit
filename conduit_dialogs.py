@@ -4,7 +4,7 @@ auto-detect, noise suppression, volume, colour, New Cell / New Speaker, events.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QPoint, QRect, Signal
+from PySide6.QtCore import Qt, QPoint, QRect, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QListWidgetItem, QVBoxLayout, QWidget,
                                QSizePolicy)
@@ -107,7 +107,7 @@ def auto_detect_active(config: dict) -> bool:
 # Noise suppression (a themed menu of three exclusive choices)
 # ---------------------------------------------------------------------------
 
-def noise_suppression_menu(parent, current: str, on_pick):
+def noise_suppression_menu(parent, current: str, on_pick, strength=None, on_strength=None, on_tune=None):
     menu = kit.themed_menu("Noise Suppression", parent)
     title = menu.addAction("Needs services.conduit.noiseSuppression.enable")
     title.setEnabled(False)
@@ -117,7 +117,46 @@ def noise_suppression_menu(parent, current: str, on_pick):
         act.setCheckable(True)
         act.setChecked(key == current)
         act.triggered.connect(lambda _=False, k=key: on_pick(k))
+    if current == "deepfilter" and on_strength is not None:
+        menu.addSeparator()
+        add_strength_menu(menu, parent, strength, on_strength)
+    if current == "deepfilter" and on_tune is not None:
+        menu.addAction("Tune Strength While Listening…", lambda: QTimer.singleShot(0, on_tune))
     return menu
+
+
+def strength_label(db: float) -> str:
+    for v, name in core.DEEPFILTER_STRENGTHS:
+        if abs(v - db) < 1e-6:
+            return f"{name} ({v:g} dB)"
+    return f"{db:g} dB"
+
+
+def add_strength_menu(menu, parent, current, on_strength):
+    """'DeepFilterNet Strength' submenu: presets + Custom… (the attenuation limit in dB)."""
+    sub = menu.addMenu(f"DeepFilterNet Strength: {strength_label(current)}")
+    for v, name in core.DEEPFILTER_STRENGTHS:
+        a = sub.addAction(f"{name} — up to {v:g} dB less noise")
+        a.setCheckable(True)
+        a.setChecked(abs(v - current) < 1e-6)
+        a.triggered.connect(lambda _=False, x=v: on_strength(x))
+    sub.addSeparator()
+    sub.addAction("Custom…", lambda: QTimer.singleShot(0, lambda: _custom_strength(parent, current, on_strength)))
+    return sub
+
+
+def _custom_strength(parent, current, on_strength):
+    txt = kit.ask_text(parent, "DeepFilterNet Strength",
+                       f"How far it may pull noise down, in dB ({core.DEEPFILTER_STRENGTH_MIN:g}-"
+                       f"{core.DEEPFILTER_STRENGTH_MAX:g}; lower keeps some room tone and sounds more natural)",
+                       f"{current:g}", "Set")
+    if not txt:
+        return
+    try:
+        v = float(txt.replace("dB", "").strip())
+    except ValueError:
+        return
+    on_strength(max(core.DEEPFILTER_STRENGTH_MIN, min(core.DEEPFILTER_STRENGTH_MAX, v)))
 
 
 def noise_suppression_button_text(method: str) -> str:

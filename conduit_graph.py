@@ -1588,6 +1588,15 @@ class GraphEditor(QWidget):
                                                       QTimer.singleShot(0, self.c.commit)))
                     a.setCheckable(True)
                     a.setChecked(cur == key)
+                if cur == "deepfilter":
+                    box = it.box
+
+                    def strength(v, box=box):
+                        core.hub_config(self.c.state, box)["ns_strength"] = float(v)
+                        QTimer.singleShot(0, self.c.commit)
+                    dlg.add_strength_menu(menu, self, core.ns_strength(st, box), strength)
+                    menu.addAction("Tune Strength While Listening…",
+                                   lambda b=box: QTimer.singleShot(0, lambda: self._open_tuner(b)))
             self._exec_menu(menu, gpos)
             return
         cell = core.cell_by_id(st, it.cell_id)
@@ -1648,6 +1657,10 @@ class GraphEditor(QWidget):
         locks = locks | set(names) if on else locks - set(names)
         d["volume_locks"] = sorted(locks)
         self.c.commit()
+
+    def _open_tuner(self, box):
+        import conduit_nstune
+        conduit_nstune.open_tuner(self.window(), self.c, box)
 
     def set_soundboard(self, box, on):
         hub = core.hub_config(self.c.state, box)

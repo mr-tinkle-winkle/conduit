@@ -259,7 +259,10 @@ context.modules = [
 """
 
 
-def _deepfilter_config(in_name, out_name, description):
+DEEPFILTER_STRENGTH_CONTROL = "deepfilter:Attenuation Limit (dB)"
+
+
+def _deepfilter_config(in_name, out_name, description, strength=100.0):
     """DeepFilterNet (nixpkgs' deepfilternet LADSPA plugin): a neural noise suppressor, cleaner
     than RNNoise on keyboards / fans / voices in the room, at more CPU and ~40 ms of latency.
     Its model only runs at 48 kHz (the plugin asserts on anything else), so the filter graph is
@@ -278,7 +281,7 @@ context.modules = [
                         name = deepfilter
                         plugin = "{_DEEPFILTER_LADSPA_PATH}"
                         label = deep_filter_stereo
-                        control = {{ "Attenuation Limit (dB)" = 100.0 }}
+                        control = {{ "Attenuation Limit (dB)" = {float(strength):.1f} }}
                     }}
                 ]
             }}
@@ -324,6 +327,8 @@ class Helpers:
     def __init__(self):
         self.procs = {}      # key -> {"popen", "path", "sig"}
         self.last_start = {}
+        self.baked = {}      # key -> a live control's value written into its config at start
+        self.pushed = {}     # key -> the value last pushed live since
         atexit.register(self.stop_all)
 
     def spawn(self, config_text, key):
@@ -338,6 +343,7 @@ class Helpers:
             return None, path
 
     def ensure(self, key, sig, make_config):
+        """Start / keep / replace the helper `key`; a different `sig` restarts it."""
         cur = self.procs.get(key)
         if cur is not None:
             if cur["popen"].poll() is not None:
@@ -350,6 +356,7 @@ class Helpers:
                 return
         if time.monotonic() - self.last_start.get(key, -1e9) < self.RESTART_COOLDOWN:
             return                   # a helper that keeps dying isn't respawned every cycle
+        self.pushed.pop(key, None)
         text = make_config()
         if text is None:
             return
@@ -360,6 +367,7 @@ class Helpers:
             log(f"started helper {key!r} (pid {getattr(popen, 'pid', '?')})")
 
     def stop(self, key):
+        self.pushed.pop(key, None)
         entry = self.procs.pop(key, None)
         if entry is None:
             return
@@ -390,6 +398,30 @@ class Helpers:
                 self.stop(key)
 
 
+def sync_ns_controls(state, snap, helpers):
+    """DeepFilterNet's strength changes live (pw-cli set-param on its filter-chain node), so it
+    can be tuned while listening -- no restart, no gap.  The value a helper was started with is
+    baked into its config; only a different value is pushed, once per change."""
+    for box in core.all_boxes(state):
+        if core.ns_method(state, box) != "deepfilter":
+            continue
+        key = f"ns:{box}:deepfilter"
+        if key not in helpers.procs:
+            continue
+        want = core.ns_strength(state, box)
+        have = helpers.pushed.get(key, helpers.baked.get(key))
+        if have is not None and abs(have - want) < 1e-6:
+            continue
+        node = snap.by_name.get(core.noise_processor_names(box, "deepfilter")[0])
+        if node is None:
+            continue
+        r = run(["pw-cli", "set-param", str(node.id), "Props",
+                 f'{{ params = [ "{DEEPFILTER_STRENGTH_CONTROL}" {want:.2f} ] }}'])
+        if r.returncode != 0:
+            log(f"DeepFilterNet {box!r}: setting strength failed: {r.stderr.strip()}")
+        helpers.pushed[key] = want
+
+
 def sync_helpers(state, helpers):
     wanted = set()
     for box in core.all_boxes(state):
@@ -412,7 +444,9 @@ def sync_helpers(state, helpers):
                         log(f"can't start DeepFilterNet for {box!r} -- CONDUIT_DEEPFILTER_LADSPA_PATH isn't set "
                             f"(is services.conduit.noiseSuppression.enable on, and rebuilt?)")
                         return None
-                    return _deepfilter_config(in_name, out_name, desc)
+                    strength = core.ns_strength(state, box)
+                    helpers.baked[key] = strength
+                    return _deepfilter_config(in_name, out_name, desc, strength)
                 return _webrtc_config(in_name, out_name, desc)
             helpers.ensure(key, method, make)
         if core.eq_enabled(state, box):
@@ -829,6 +863,7 @@ def run_cycle(state, snap, rt, slow=True, now=None):
     sync_soundboards(state, snap, rt.applied, slow)
     sync_gain_nodes(core.gain_specs(state), snap, rt.applied, slow)
     sync_helpers(state, rt.helpers)
+    sync_ns_controls(state, snap, rt.helpers)
     plan = core.compute_plan(state, snap)
     flush = False
     epoch = state.get("daemon", {}).get("restart_helpers", 0)

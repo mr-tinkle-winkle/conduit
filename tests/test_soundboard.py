@@ -180,6 +180,26 @@ check(len(dlg.pads) >= 1 and all("air" in s["name"].lower() for s in c.state["so
       "the filter narrows the pads")
 dlg.grab(); dlg.close()
 
+# ---- DeepFilterNet strength tuner (live, with A/B listening)
+import conduit_nstune, conduit_listen
+core.set_noise_suppression(c.state, "mic", "deepfilter"); c.commit(); QTest.qWait(30)
+tun = conduit_nstune.open_tuner(None, c, "mic"); QTest.qWait(50)
+check(tun.slider.isEnabled() and tun.slider.value() == 100, "the tuner shows DeepFilterNet's strength (Maximum)")
+tun.slider.setValue(24); QTest.qWait(200)
+check(core.load_state()["mic"]["ns_strength"] == 24.0 and "Strong" in tun.value.text(),
+      "dragging the slider saves the strength (the daemon pushes it live)")
+mgr = conduit_listen.manager(c)
+spawned = []
+mgr.spawn = lambda cmd: (spawned.append(cmd), type("P", (), {"kill": lambda s: None})())[1]
+tun.listen_cb.setChecked(True); QTest.qWait(30)
+check(mgr.is_on(core.NS_MIC) and not mgr.is_on(core.HUB_MIC), "Listen plays the denoised mic")
+tun.orig_cb.setChecked(True); QTest.qWait(30)
+check(mgr.is_on(core.HUB_MIC) and not mgr.is_on(core.NS_MIC), "Original switches to the mic before noise suppression (A/B)")
+tun.close(); QTest.qWait(30)
+check(not mgr.is_on(core.HUB_MIC) and not mgr.is_on(core.NS_MIC), "closing the tuner stops its listening")
+mgr.spawn = mgr._spawn
+core.set_noise_suppression(c.state, "mic", "none"); c.commit()
+
 # entry points
 from conduit_gui import ConduitWindow
 w = ConduitWindow(c); w.resize(1300, 850); w.show(); QTest.qWait(80)
