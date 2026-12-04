@@ -1583,20 +1583,13 @@ class GraphEditor(QWidget):
                 menu.addSeparator()
                 cur = core.ns_method(st, it.box)
                 for key, label in dlg.NOISE_SUPPRESSION_LABELS:
-                    a = menu.addAction(f"Noise Suppression: {label}",
+                    a = menu.addAction(f"Noise Suppression: {dlg.method_label(key, label)}",
                                        lambda k=key: (core.set_noise_suppression(self.c.state, it.box, k),
                                                       QTimer.singleShot(0, self.c.commit)))
                     a.setCheckable(True)
                     a.setChecked(cur == key)
-                if cur == "deepfilter":
-                    box = it.box
-
-                    def strength(v, box=box):
-                        core.hub_config(self.c.state, box)["ns_strength"] = float(v)
-                        QTimer.singleShot(0, self.c.commit)
-                    dlg.add_strength_menu(menu, self, core.ns_strength(st, box), strength)
-                    menu.addAction("Tune Strength While Listening…",
-                                   lambda b=box: QTimer.singleShot(0, lambda: self._open_tuner(b)))
+                dlg.add_ns_settings(menu, self, self.c, it.box,
+                                    on_tune=lambda b=it.box: QTimer.singleShot(0, lambda: self._open_tuner(b)))
             self._exec_menu(menu, gpos)
             return
         cell = core.cell_by_id(st, it.cell_id)

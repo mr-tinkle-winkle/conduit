@@ -16,7 +16,8 @@ from qt_ui_kit.scale_reveal import animate_popup_from_point
 import conduit_core as core
 
 NOISE_SUPPRESSION_LABELS = [("none", "None"), ("rnnoise", "RNNoise (light, good)"),
-                            ("deepfilter", "DeepFilterNet (best quality, more CPU)"),
+                            ("deepfilter", "DeepFilterNet 3 (great, more CPU)"),
+                            ("dpdfnet", "DPDFNet (newest, experimental)"),
                             ("webrtc", "WebRTC (built-in, lower quality)")]
 
 
@@ -107,22 +108,84 @@ def auto_detect_active(config: dict) -> bool:
 # Noise suppression (a themed menu of three exclusive choices)
 # ---------------------------------------------------------------------------
 
-def noise_suppression_menu(parent, current: str, on_pick, strength=None, on_strength=None, on_tune=None):
+def noise_suppression_menu(parent, current: str, on_pick, strength=None, on_strength=None, on_tune=None,
+                           model=None, on_model=None):
     menu = kit.themed_menu("Noise Suppression", parent)
     title = menu.addAction("Needs services.conduit.noiseSuppression.enable")
     title.setEnabled(False)
     menu.addSeparator()
+    caps = core.read_capabilities()
     for key, label in NOISE_SUPPRESSION_LABELS:
-        act = menu.addAction(label)
+        act = menu.addAction(method_label(key, label, caps))
         act.setCheckable(True)
         act.setChecked(key == current)
         act.triggered.connect(lambda _=False, k=key: on_pick(k))
-    if current == "deepfilter" and on_strength is not None:
+    if current in core.STRENGTH_METHODS:
         menu.addSeparator()
-        add_strength_menu(menu, parent, strength, on_strength)
-    if current == "deepfilter" and on_tune is not None:
-        menu.addAction("Tune Strength While Listening…", lambda: QTimer.singleShot(0, on_tune))
+        if on_strength is not None:
+            add_strength_menu(menu, parent, strength, on_strength, current)
+        if on_model is not None:
+            add_model_menu(menu, current, model, on_model, caps)
+        if on_tune is not None:
+            menu.addAction("Tune Strength While Listening…", lambda: QTimer.singleShot(0, on_tune))
     return menu
+
+
+def method_label(key, label, caps=None):
+    return label if key == "none" or core.ns_available(key, caps=caps) else f"{label}  (not installed)"
+
+
+def ns_settings(controller, box) -> dict:
+    """noise_suppression_menu's strength / model arguments for a box (its current method)."""
+    st = controller.state
+    method = core.ns_method(st, box)
+
+    def on_strength(v):
+        core.hub_config(controller.state, box)["ns_strength"] = float(v)
+        QTimer.singleShot(0, controller.commit)
+
+    def on_model(m):
+        core.set_ns_model(controller.state, box, method, m)
+        QTimer.singleShot(0, controller.commit)
+    return {"strength": core.ns_strength(st, box), "on_strength": on_strength,
+            "model": core.ns_model_choice(st, box, method), "on_model": on_model}
+
+
+def add_ns_settings(menu, parent, controller, box, on_tune=None):
+    """The strength / model / tune entries for a box's current method, into an existing menu."""
+    method = core.ns_method(controller.state, box)
+    if method not in core.STRENGTH_METHODS:
+        return
+    kw = ns_settings(controller, box)
+    add_strength_menu(menu, parent, kw["strength"], kw["on_strength"], method)
+    add_model_menu(menu, method, kw["model"], kw["on_model"])
+    if on_tune is not None:
+        menu.addAction("Tune Strength While Listening…", lambda: QTimer.singleShot(0, on_tune))
+
+
+def add_model_menu(menu, method, choice, on_model, caps=None):
+    """'<method> Model' submenu: Default (the NixOS config's) + each model; models that aren't
+    installed are shown greyed out with the option that installs them."""
+    caps = core.read_capabilities() if caps is None else caps
+    default = core.ns_default_model(method, caps)
+    current = choice or default
+    name = core.NOISE_SUPPRESSION_NAMES.get(method, method)
+    sub = menu.addMenu(f"{name} Model: {core.ns_model_name(method, current)}")
+    d = sub.addAction(f"Default — {core.ns_model_name(method, default)} (from your NixOS config)")
+    d.setCheckable(True)
+    d.setChecked(choice is None)
+    d.triggered.connect(lambda _=False: on_model(None))
+    sub.addSeparator()
+    for key, label, desc in core.NS_MODELS.get(method, []):
+        ok = core.ns_available(method, key, caps)
+        a = sub.addAction(f"{label} — {desc}" + ("" if ok else "  (not installed)"))
+        a.setCheckable(True)
+        a.setChecked(choice == key)
+        a.setEnabled(ok)
+        if not ok and method == "deepfilter" and key == "full":
+            a.setToolTip("Set services.conduit.noiseSuppression.deepFilterNet.buildFullModel = true and rebuild")
+        a.triggered.connect(lambda _=False, k=key: on_model(k))
+    return sub
 
 
 def strength_label(db: float) -> str:
@@ -132,21 +195,22 @@ def strength_label(db: float) -> str:
     return f"{db:g} dB"
 
 
-def add_strength_menu(menu, parent, current, on_strength):
-    """'DeepFilterNet Strength' submenu: presets + Custom… (the attenuation limit in dB)."""
-    sub = menu.addMenu(f"DeepFilterNet Strength: {strength_label(current)}")
+def add_strength_menu(menu, parent, current, on_strength, method="deepfilter"):
+    """'<method> Strength' submenu: presets + Custom… (the attenuation limit in dB)."""
+    name = core.NOISE_SUPPRESSION_NAMES.get(method, method)
+    sub = menu.addMenu(f"{name} Strength: {strength_label(current)}")
     for v, name in core.DEEPFILTER_STRENGTHS:
         a = sub.addAction(f"{name} — up to {v:g} dB less noise")
         a.setCheckable(True)
         a.setChecked(abs(v - current) < 1e-6)
         a.triggered.connect(lambda _=False, x=v: on_strength(x))
     sub.addSeparator()
-    sub.addAction("Custom…", lambda: QTimer.singleShot(0, lambda: _custom_strength(parent, current, on_strength)))
+    sub.addAction("Custom…", lambda: QTimer.singleShot(0, lambda: _custom_strength(parent, current, on_strength, name)))
     return sub
 
 
-def _custom_strength(parent, current, on_strength):
-    txt = kit.ask_text(parent, "DeepFilterNet Strength",
+def _custom_strength(parent, current, on_strength, name="DeepFilterNet"):
+    txt = kit.ask_text(parent, f"{name} Strength",
                        f"How far it may pull noise down, in dB ({core.DEEPFILTER_STRENGTH_MIN:g}-"
                        f"{core.DEEPFILTER_STRENGTH_MAX:g}; lower keeps some room tone and sounds more natural)",
                        f"{current:g}", "Set")
@@ -160,7 +224,8 @@ def _custom_strength(parent, current, on_strength):
 
 
 def noise_suppression_button_text(method: str) -> str:
-    return {"rnnoise": "NS: RNNoise", "deepfilter": "NS: DeepFilterNet", "webrtc": "NS: WebRTC"}.get(
+    return {"rnnoise": "NS: RNNoise", "deepfilter": "NS: DeepFilterNet", "dpdfnet": "NS: DPDFNet",
+            "webrtc": "NS: WebRTC"}.get(
         method, "Noise Suppression")
 
 

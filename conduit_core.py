@@ -16,7 +16,7 @@ STATE v2 (~/.config/conduit/state.json)
       "version": 2,
       "speaker": {"enabled": true, "volume": 1.0, "muted": false},
       "mic":     {"enabled": true, "volume": 1.0, "muted": false,
-                  "noise_suppression": "none" | "rnnoise" | "deepfilter" | "webrtc"},
+                  "noise_suppression": "none" | "rnnoise" | "deepfilter" | "dpdfnet" | "webrtc"},
       "custom":  {"next_id": 2, "conduits": [
                    {"id": 1, "name": "Game Mix", "enabled": true,
                     "as_speaker": true, "as_microphone": true,
@@ -121,8 +121,9 @@ HUB_SPEAKER = "hub:speaker"
 HUB_MIC = "hub:mic"
 NS_MIC = "ns:mic"
 
-NOISE_SUPPRESSION_METHODS = ("rnnoise", "deepfilter", "webrtc")
-NOISE_SUPPRESSION_NAMES = {"rnnoise": "RNNoise", "deepfilter": "DeepFilterNet", "webrtc": "WebRTC"}
+NOISE_SUPPRESSION_METHODS = ("rnnoise", "deepfilter", "dpdfnet", "webrtc")
+NOISE_SUPPRESSION_NAMES = {"rnnoise": "RNNoise", "deepfilter": "DeepFilterNet", "dpdfnet": "DPDFNet",
+                           "webrtc": "WebRTC"}
 EVENT_KINDS = ("active", "created", "inactive", "deleted")
 EVENT_KIND_LABELS = {
     "active": "Device becomes Active",
@@ -298,13 +299,77 @@ DEEPFILTER_STRENGTH_MIN, DEEPFILTER_STRENGTH_MAX = 1.0, 100.0
 
 
 def ns_strength(state: dict, box: str) -> float:
-    """DeepFilterNet's strength for a box: its attenuation limit in dB -- how far it may pull
+    """DeepFilterNet's / DPDFNet's strength for a box: its attenuation limit in dB -- how far it may pull
     noise down (100 = as far as it can; lower keeps some room tone and sounds more natural)."""
     try:
         v = float(hub_config(state, box).get("ns_strength", DEEPFILTER_STRENGTH_MAX))
     except (TypeError, ValueError):
         v = DEEPFILTER_STRENGTH_MAX
     return max(DEEPFILTER_STRENGTH_MIN, min(DEEPFILTER_STRENGTH_MAX, v))
+
+
+# Methods with a strength (an attenuation limit in dB, changed live) and a choice of model.
+STRENGTH_METHODS = ("deepfilter", "dpdfnet")
+NS_MODELS = {
+    "deepfilter": [("low-latency", "Low latency", "DeepFilterNet3 LL: less delay, very slightly less clean"),
+                   ("full", "Full", "DeepFilterNet3: a bit cleaner, ~40 ms more delay")],
+    "dpdfnet": [("dpdfnet2", "DPDFNet-2", "lighter on the CPU"),
+                ("dpdfnet8", "DPDFNet-8", "the best one, about 3x the CPU of DPDFNet-2")],
+}
+NS_MODEL_DEFAULTS = {"deepfilter": "low-latency", "dpdfnet": "dpdfnet2"}
+CAPABILITIES_FILE_NAME = ".capabilities.json"
+
+
+def ns_model_key(method: str) -> str:
+    return f"{method}_model"
+
+
+def ns_model_choice(state: dict, box: str, method: str):
+    """The model picked in the app for this box, or None = the default (NixOS config)."""
+    v = hub_config(state, box).get(ns_model_key(method))
+    return v if v in {k for k, _n, _d in NS_MODELS.get(method, [])} else None
+
+
+def ns_default_model(method: str, caps: dict | None = None) -> str:
+    caps = read_capabilities() if caps is None else caps
+    v = caps.get(ns_model_key(method))
+    return v if v in {k for k, _n, _d in NS_MODELS.get(method, [])} else NS_MODEL_DEFAULTS.get(method, "")
+
+
+def ns_model(state: dict, box: str, method: str, caps: dict | None = None) -> str:
+    return ns_model_choice(state, box, method) or ns_default_model(method, caps)
+
+
+def set_ns_model(state: dict, box: str, method: str, model) -> None:
+    hub = hub_config(state, box)
+    if model is None:
+        hub.pop(ns_model_key(method), None)
+    elif hub is not None:
+        hub[ns_model_key(method)] = model
+
+
+def ns_model_name(method: str, model: str) -> str:
+    return next((n for k, n, _d in NS_MODELS.get(method, []) if k == model), model)
+
+
+def read_capabilities() -> dict:
+    """What the daemon can run (written by it at start): which noise suppressors / models are
+    installed and the NixOS config's default models.  {} when unknown (no daemon yet)."""
+    try:
+        data = json.loads((CONFIG_DIR / CAPABILITIES_FILE_NAME).read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def ns_available(method: str, model: str | None = None, caps: dict | None = None) -> bool:
+    """False only when the daemon said it can't (unknown = assume it can)."""
+    caps = read_capabilities() if caps is None else caps
+    if not caps:
+        return True
+    if method == "deepfilter" and model == "full":
+        return bool(caps.get("deepfilter_full", False))
+    return bool(caps.get(method, True))
 
 
 def ns_method(state: dict, consumer_key: str) -> str:
@@ -547,7 +612,8 @@ def normalize(data) -> dict:
             "eq": conduit_eq.norm_eq(c.get("eq")),
             "soundboard": bool(c.get("soundboard", False)),
             "soundboard_volume": soundboard_volume_value(c.get("soundboard_volume")),
-            **({"ns_strength": c["ns_strength"]} if isinstance(c.get("ns_strength"), (int, float)) else {})})
+            **({"ns_strength": c["ns_strength"]} if isinstance(c.get("ns_strength"), (int, float)) else {}),
+            **{ns_model_key(m): c[ns_model_key(m)] for m in NS_MODELS if isinstance(c.get(ns_model_key(m)), str)}})
     nid = custom.get("next_id")
     st["custom"]["next_id"] = nid if isinstance(nid, int) and nid > max_id else max_id + 1
     st["soundboard"] = norm_soundboard(data.get("soundboard"))

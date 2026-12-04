@@ -338,15 +338,11 @@ class DeskCanvas(QWidget):
 
                 def pick(method):
                     QTimer.singleShot(0, lambda: (core.set_noise_suppression(self.c.state, box, method), self.c.commit()))
-                def strength(v, box=box):
-                    core.hub_config(self.c.state, box)["ns_strength"] = float(v)
-                    QTimer.singleShot(0, self.c.commit)
-
                 def tune(box=box):
                     import conduit_nstune
                     conduit_nstune.open_tuner(self.window(), self.c, box)
-                dlg.noise_suppression_menu(self, core.ns_method(st, box), pick, core.ns_strength(st, box),
-                                           strength, tune).exec(e.globalPosition().toPoint())
+                dlg.noise_suppression_menu(self, core.ns_method(st, box), pick, on_tune=tune,
+                                           **dlg.ns_settings(self.c, box)).exec(e.globalPosition().toPoint())
             elif kind == "menu":
                 self._cell_menu(payload, e.globalPosition().toPoint())
             return

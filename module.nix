@@ -47,8 +47,25 @@ let
   # daemon can't discover on its own: where the RNNoise LADSPA plugin
   # actually lives in the Nix store.
   rnnoiseLadspaPath = "${pkgs.rnnoise-plugin.ladspa}/lib/ladspa/librnnoise_ladspa.so";
-  # DeepFilterNet's LADSPA plugin (nixpkgs' deepfilternet packages only the plugin).
+  # DeepFilterNet's LADSPA plugin (nixpkgs' deepfilternet packages only the plugin). nixpkgs
+  # builds it with its default feature, which compiles in the low-latency DeepFilterNet3 model
+  # (DeepFilterNet3_ll); the model can't be picked at runtime, so the full DeepFilterNet3 model
+  # is a second build with that feature off. Same source and Cargo.lock, so the vendored
+  # crates (cargoHash) are unchanged -- only the plugin itself compiles locally.
   deepfilterLadspaPath = "${pkgs.deepfilternet}/lib/ladspa/libdeep_filter_ladspa.so";
+  deepfilterFull = pkgs.deepfilternet.overrideAttrs (_: {
+    buildNoDefaultFeatures = true;
+    cargoBuildNoDefaultFeatures = true;
+    checkNoDefaultFeatures = true;
+    cargoCheckNoDefaultFeatures = true;
+    doCheck = false;
+  });
+  deepfilterFullLadspaPath = "${deepfilterFull}/lib/ladspa/libdeep_filter_ladspa.so";
+  dfCfg = cfg.noiseSuppression.deepFilterNet;
+  # DPDFNet: no plugin exists, conduit_dpdfnet.py runs its ONNX model between pw-record and
+  # pw-play, in this Python. The model (a few MB) is downloaded once at first use.
+  dpCfg = cfg.noiseSuppression.dpdfnet;
+  dpdfnetPython = pkgs.python3.withPackages (ps: [ ps.numpy ps.onnxruntime ]);
 
 in
 {
@@ -69,7 +86,8 @@ in
       enable = lib.mkEnableOption ''
         the Noise Suppression option in the Virtual Mic / Custom Conduit
         popups. RNNoise (nixpkgs' rnnoise-plugin) and DeepFilterNet
-        (nixpkgs' deepfilternet) are pulled in automatically; WebRTC noise suppression rides on PipeWire's own
+        (nixpkgs' deepfilternet) are pulled in automatically, DPDFNet too
+        unless noiseSuppression.dpdfnet.enable is turned off; WebRTC noise suppression rides on PipeWire's own
         echo-cancel module and needs no extra package, but see the
         README for why it's the weaker of the two. Both are created
         fully on-demand by the daemon -- nothing extra exists in your
@@ -77,6 +95,50 @@ in
         and it's torn down again the moment you pick None or remove
         whatever was using it.
       '';
+
+      deepFilterNet = {
+        model = lib.mkOption {
+          type = lib.types.enum [ "low-latency" "full" ];
+          default = "low-latency";
+          description = ''
+            The DeepFilterNet3 model devices use unless one is picked for them in the app
+            (right-click a mic > DeepFilterNet Model). "low-latency" is nixpkgs' build
+            (DeepFilterNet3_ll: less delay, very slightly less clean); "full" is DeepFilterNet3
+            (a bit cleaner, about 40 ms more delay) and builds the full-model plugin.
+          '';
+        };
+        buildFullModel = lib.mkOption {
+          type = lib.types.bool;
+          default = dfCfg.model == "full";
+          defaultText = lib.literalExpression ''config.services.conduit.noiseSuppression.deepFilterNet.model == "full"'';
+          description = ''
+            Build the full DeepFilterNet3 plugin so the full model can be picked per device in
+            the app. It isn't in the binary cache: the first rebuild compiles it (Rust, a few
+            minutes).
+          '';
+        };
+      };
+
+      dpdfnet = {
+        enable = lib.mkOption {
+          type = lib.types.bool;
+          default = true;
+          description = ''
+            Offer DPDFNet (Ceva's DeepFilterNet2 + dual-path RNN models, experimental) as a
+            noise suppression method. Pulls in Python with numpy and onnxruntime; the chosen
+            model is downloaded from HuggingFace (Ceva-IP/DPDFNet) into ~/.cache/conduit/dpdfnet
+            the first time it's used.
+          '';
+        };
+        model = lib.mkOption {
+          type = lib.types.enum [ "dpdfnet2" "dpdfnet8" ];
+          default = "dpdfnet2";
+          description = ''
+            The DPDFNet model devices use unless one is picked for them in the app. Both are
+            the 48 kHz builds; dpdfnet8 is the best and takes about three times the CPU.
+          '';
+        };
+      };
     };
   };
 
@@ -190,6 +252,12 @@ in
         ] ++ lib.optionals cfg.noiseSuppression.enable [
           "CONDUIT_RNNOISE_LADSPA_PATH=${rnnoiseLadspaPath}"
           "CONDUIT_DEEPFILTER_LADSPA_PATH=${deepfilterLadspaPath}"
+          "CONDUIT_DEEPFILTER_MODEL=${dfCfg.model}"
+        ] ++ lib.optionals (cfg.noiseSuppression.enable && (dfCfg.buildFullModel || dfCfg.model == "full")) [
+          "CONDUIT_DEEPFILTER_FULL_LADSPA_PATH=${deepfilterFullLadspaPath}"
+        ] ++ lib.optionals (cfg.noiseSuppression.enable && dpCfg.enable) [
+          "CONDUIT_DPDFNET_PYTHON=${dpdfnetPython}/bin/python3"
+          "CONDUIT_DPDFNET_MODEL=${dpCfg.model}"
         ];
       };
     };

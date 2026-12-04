@@ -1,9 +1,10 @@
 """
-conduit_nstune.py -- "Tune Noise Suppression…": set DeepFilterNet's strength while hearing it.
+conduit_nstune.py -- "Tune Noise Suppression…": set DeepFilterNet's / DPDFNet's strength while hearing it.
 
-  Strength    a slider (1-100 dB: how far DeepFilterNet may pull noise down) and preset
-              buttons; every change goes to the daemon, which pushes it into the running filter
-              live (pw-cli set-param) -- no restart, so you hear it change as you drag
+  Strength    a slider (1-100 dB: how far it may pull noise down) and preset buttons; every
+              change goes to the daemon, which pushes it into the running filter live
+              (DeepFilterNet: pw-cli set-param, DPDFNet: its helper's stdin) -- no restart, so
+              you hear it change as you drag
   Listen      plays this device's denoised output on your speakers (Listen to this Device)
   Original    A/B: hear the same device *before* noise suppression instead
 """
@@ -97,11 +98,15 @@ class NsTuneDialog(kit.ThemedDialog):
         self.slider.setValue(int(round(core.ns_strength(st, self.box))))
         self._loading = False
         self._show_value()
-        deep = method == "deepfilter"
+        deep = method in core.STRENGTH_METHODS
         self.slider.setEnabled(deep)
-        self.method.setText("DeepFilterNet" if deep else
-                            f"Strength is a DeepFilterNet setting -- this device uses "
-                            f"{core.NOISE_SUPPRESSION_NAMES.get(method, 'no noise suppression')}.")
+        if deep:
+            model = core.ns_model(st, self.box, method)
+            self.method.setText(f"{core.NOISE_SUPPRESSION_NAMES[method]} — "
+                                f"{core.ns_model_name(method, model)} model")
+        else:
+            self.method.setText(f"Strength is a DeepFilterNet / DPDFNet setting -- this device uses "
+                                f"{core.NOISE_SUPPRESSION_NAMES.get(method, 'no noise suppression')}.")
         self._sync_listen()
 
     def _show_value(self):

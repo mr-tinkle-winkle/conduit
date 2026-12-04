@@ -493,18 +493,56 @@ grabbing a pre-warmed one.
 - **RNNoise** — a dedicated neural-network denoiser (needs nixpkgs'
   `rnnoise-plugin` package, pulled in automatically once the option
   above is enabled). Light on CPU, good quality.
-- **DeepFilterNet** — a newer neural denoiser (nixpkgs' `deepfilternet`
-  LADSPA plugin, also pulled in by the option). The cleanest of the
-  three on keyboards, fans and other voices in the room, at more CPU
-  than RNNoise and ~40 ms of latency. Its model only runs at 48 kHz:
-  the filter is pinned to 48 kHz and PipeWire resamples around it.
-  **Strength** (in the noise suppression menu): Light 6 dB, Medium 12,
-  Strong 24, Very strong 48, Maximum 100 (default), or Custom -- how far
-  it may pull noise down; lower keeps some room tone and sounds more
-  natural. **Tune Strength While Listening…** opens a slider with
-  **Listen** (hear the denoised device on your speakers) and **Original**
-  (A/B against the device before noise suppression); the daemon pushes
-  each change into the running filter live, no restart.
+- **DeepFilterNet 3** — a newer neural denoiser (nixpkgs' `deepfilternet`
+  LADSPA plugin, also pulled in by the option). Cleaner than RNNoise on
+  keyboards, fans and other voices in the room, at more CPU. Its model
+  only runs at 48 kHz: the filter is pinned to 48 kHz and PipeWire
+  resamples around it. Two models (**DeepFilterNet Model** in the noise
+  suppression menu, per device):
+  - **Low latency** (`DeepFilterNet3_ll`, what nixpkgs builds) — less
+    delay, very slightly less clean.
+  - **Full** (`DeepFilterNet3`) — a bit cleaner, about 40 ms more delay.
+    The model is compiled into the plugin, so this is a second build of
+    it, made only when you ask for it (it isn't in the binary cache; the
+    first rebuild compiles it, a few minutes).
+- **DPDFNet** (experimental) — Ceva's 2025 models: DeepFilterNet2 with
+  dual-path RNN blocks added. There's no PipeWire plugin for it, so a
+  small helper (`conduit_dpdfnet.py`) runs the model between a
+  `pw-record` input and a `pw-play` output; it looks and links like the
+  others. The model is mono (both channels are mixed, denoised and
+  sent to both). Models: **DPDFNet-2** (lighter) and **DPDFNet-8** (the
+  best, about 3× the CPU), both the 48 kHz builds. The chosen model is
+  downloaded once from HuggingFace (`Ceva-IP/DPDFNet`) into
+  `~/.cache/conduit/dpdfnet` the first time it's used, and the audio
+  passes through unprocessed until it's ready. Its latency is roughly
+  the full DeepFilterNet's plus a little for the pipes.
+
+**Strength** (DeepFilterNet and DPDFNet, in the noise suppression menu):
+Light 6 dB, Medium 12, Strong 24, Very strong 48, Maximum 100 (default),
+or Custom -- how far it may pull noise down; lower keeps some room tone
+and sounds more natural. **Tune Strength While Listening…** opens a
+slider with **Listen** (hear the denoised device on your speakers) and
+**Original** (A/B against the device before noise suppression); the
+daemon pushes each change into the running filter live, no restart.
+
+The models' defaults are set in your NixOS config; picking one in the
+app (**Model ▸ Low latency / Full / DPDFNet-2 / DPDFNet-8**) overrides
+it for that device, and **Default** goes back to the config's:
+
+```nix
+services.conduit.noiseSuppression = {
+  enable = true;
+  deepFilterNet.model = "full";          # "low-latency" (default) | "full" -- builds the full plugin
+  deepFilterNet.buildFullModel = true;   # build it (so it can be picked in the app) without making it the default
+  dpdfnet.enable = true;                 # default; pulls in Python with numpy + onnxruntime
+  dpdfnet.model = "dpdfnet8";            # "dpdfnet2" (default) | "dpdfnet8"
+};
+```
+
+Methods or models that aren't installed show as "(not installed)" in
+the menus (the daemon writes what it can run to
+`~/.config/conduit/.capabilities.json` when it starts).
+
 - **WebRTC** — PipeWire's built-in noise suppression, no extra package
   needed, but per real-world reports noticeably weaker than RNNoise.
   Included as a no-extra-dependency fallback. Each instance still
@@ -558,7 +596,7 @@ hit an error -- bad plugin path, missing library) shows up in this
 same log, since it inherits the daemon's own stdout/stderr rather than
 being silenced. No such line at all means `sync_noise_processors`
 never tried -- check that `services.conduit.noiseSuppression.enable`
-is actually set and rebuilt, and for RNNoise / DeepFilterNet that
+is actually set and rebuilt, and for RNNoise / DeepFilterNet / DPDFNet that
 `CONDUIT_RNNOISE_LADSPA_PATH` / `CONDUIT_DEEPFILTER_LADSPA_PATH` reached the daemon's environment
 (`systemctl --user show conduit-daemon -p Environment`).
 
@@ -689,6 +727,8 @@ conduit_desk.py        the Mixing Desk editor
 conduit_eqview.py      the equaliser window, spectrum analyser and smoothing
 conduit_listen.py      "Listen to this Device" (pw-loopback to the real speakers)
 conduit_meter.py       real levels for the themes' meters (passive pw-record taps)
+conduit_dpdfnet.py     DPDFNet noise suppression helper (pw-record -> ONNX model -> pw-play)
+conduit_nstune.py      "Tune Strength While Listening…"
 conduit_soundboard.py  the soundboard library, packs, playback and its command line
 conduit_soundboard_view.py  the Soundboard window
 conduit_list.py        the list editor
@@ -711,6 +751,8 @@ python3 tests/test_core_daemon.py                                   # model, mig
 QT_QPA_PLATFORM=offscreen python3 tests/test_gui.py                 # real mouse events on the canvas / lists
 QT_QPA_PLATFORM=offscreen python3 tests/test_menus.py               # every context-menu action
 QT_QPA_PLATFORM=offscreen python3 tests/test_themes.py              # all themes, the EQ window, the desk
+QT_QPA_PLATFORM=offscreen python3 tests/test_soundboard.py          # soundboard, the NS tuner / model menus
+python3 tests/test_dpdfnet.py                                       # DPDFNet's audio path (needs numpy, onnx, onnxruntime)
 QT_QPA_PLATFORM=offscreen python3 tests/render_screens.py /tmp/shots  # screenshots
 ```
 

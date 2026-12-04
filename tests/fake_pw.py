@@ -147,12 +147,30 @@ class FakePipeWire:
         return self
 
 
+class FakeStdin:
+    """A helper's stdin (DPDFNet takes live strength changes there)."""
+    def __init__(self):
+        self.lines, self.closed = [], False
+
+    def write(self, data):
+        if self.closed:
+            raise ValueError("closed")
+        self.lines.append(data.decode() if isinstance(data, bytes) else data)
+
+    def flush(self):
+        pass
+
+    def close(self):
+        self.closed = True
+
+
 class FakeHelper:
     pid = 0
     returncode = None
 
     def __init__(self, pw, node_ids):
         self.pw, self.node_ids = pw, node_ids
+        self.stdin = FakeStdin()
 
     def poll(self):
         return None
@@ -172,6 +190,12 @@ class FakeHelper:
 def fake_spawn(pw):
     """A stand-in for Helpers.spawn: reads the node names (and EQ controls) out of the config."""
     def spawn(config_text, key):
+        if isinstance(config_text, list):            # a helper that's its own program (DPDFNet)
+            spawn.commands.append(config_text)
+            a = config_text
+            nin = pw.add_node(a[a.index("--in") + 1], "helper", "Audio/Sink", ins=("FL", "FR"))
+            nout = pw.add_node(a[a.index("--out") + 1], "helper", "Audio/Source", outs=("FL", "FR"))
+            return FakeHelper(pw, [nin, nout]), None
         names = re.findall(r'node\.name = "([^"]+)"', config_text)
         names = [n for n in names if "unused" not in n]
         nin = pw.add_node(names[0], "helper", "Audio/Sink", ins=("FL", "FR"))
@@ -183,6 +207,7 @@ def fake_spawn(pw):
                     ctl[f"{name}:{k}"] = float(v)
             pw.controls[nin] = ctl
         return FakeHelper(pw, [nin, nout]), None
+    spawn.commands = []
     return spawn
 
 

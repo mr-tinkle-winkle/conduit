@@ -78,6 +78,13 @@ VOLUME_TOLERANCE = 0.006
 
 _RNNOISE_LADSPA_PATH = os.environ.get("CONDUIT_RNNOISE_LADSPA_PATH")
 _DEEPFILTER_LADSPA_PATH = os.environ.get("CONDUIT_DEEPFILTER_LADSPA_PATH")
+# the full DeepFilterNet3 model: a second build of the plugin (the model is compiled in)
+_DEEPFILTER_FULL_LADSPA_PATH = os.environ.get("CONDUIT_DEEPFILTER_FULL_LADSPA_PATH")
+_DEEPFILTER_DEFAULT_MODEL = os.environ.get("CONDUIT_DEEPFILTER_MODEL", "low-latency")
+# DPDFNet runs in its own Python (numpy + onnxruntime), see conduit_dpdfnet.py
+_DPDFNET_PYTHON = os.environ.get("CONDUIT_DPDFNET_PYTHON")
+_DPDFNET_DEFAULT_MODEL = os.environ.get("CONDUIT_DPDFNET_MODEL", "dpdfnet2")
+_DPDFNET_SCRIPT = Path(__file__).resolve().parent / "conduit_dpdfnet.py"
 _HELPER_CONFIG_DIR = Path(tempfile.gettempdir()) / "conduit-helpers"
 MASTER_CACHE_FILE_NAME = ".master_cache.json"
 VOLUME_MEMORY_FILE_NAME = ".volume_memory.json"
@@ -265,24 +272,45 @@ context.modules = [
 DEEPFILTER_STRENGTH_CONTROL = "deepfilter:Attenuation Limit (dB)"
 
 
-def _deepfilter_config(in_name, out_name, description, strength=100.0):
+def capabilities() -> dict:
+    """What this daemon can run, for the GUI's menus (written to ~/.config/conduit at start)."""
+    return {"rnnoise": bool(_RNNOISE_LADSPA_PATH), "deepfilter": bool(_DEEPFILTER_LADSPA_PATH),
+            "deepfilter_full": bool(_DEEPFILTER_FULL_LADSPA_PATH),
+            "deepfilter_model": core.ns_default_model("deepfilter", {"deepfilter_model": _DEEPFILTER_DEFAULT_MODEL}),
+            "dpdfnet": bool(_DPDFNET_PYTHON),
+            "dpdfnet_model": core.ns_default_model("dpdfnet", {"dpdfnet_model": _DPDFNET_DEFAULT_MODEL}),
+            "webrtc": True}
+
+
+def write_capabilities() -> None:
+    try:
+        core.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        core.atomic_write_json(core.CONFIG_DIR / core.CAPABILITIES_FILE_NAME, capabilities())
+    except OSError as e:
+        log(f"couldn't write {core.CAPABILITIES_FILE_NAME}: {e}")
+
+
+def _deepfilter_config(in_name, out_name, description, strength=100.0, plugin=None, model_name=""):
     """DeepFilterNet (nixpkgs' deepfilternet LADSPA plugin): a neural noise suppressor, cleaner
-    than RNNoise on keyboards / fans / voices in the room, at more CPU and ~40 ms of latency.
-    Its model only runs at 48 kHz (the plugin asserts on anything else), so the filter graph is
-    pinned to 48 kHz and PipeWire resamples around it if the graph runs at another rate."""
+    than RNNoise on keyboards / fans / voices in the room, at more CPU.  nixpkgs' build has the
+    low-latency DeepFilterNet3 model compiled in; the full model is a second build
+    (services.conduit.noiseSuppression.deepFilterNet.buildFullModel), so picking it swaps the
+    plugin.  Its model only runs at 48 kHz (the plugin asserts on anything else), so the filter
+    graph is pinned to 48 kHz and PipeWire resamples around it if the graph runs at another rate."""
     description = sanitize_description(description)
+    plugin = plugin or _DEEPFILTER_LADSPA_PATH
     return f"""
 context.modules = [
 {_PREREQ_MODULES}    {{ name = libpipewire-module-filter-chain
         args = {{
-            node.description = "Conduit Noise Suppression (DeepFilterNet) - {description}"
+            node.description = "Conduit Noise Suppression (DeepFilterNet{model_name}) - {description}"
             audio.rate = 48000
             filter.graph = {{
                 nodes = [
                     {{
                         type = ladspa
                         name = deepfilter
-                        plugin = "{_DEEPFILTER_LADSPA_PATH}"
+                        plugin = "{plugin}"
                         label = deep_filter_stereo
                         control = {{ "Attenuation Limit (dB)" = {float(strength):.1f} }}
                     }}
@@ -302,6 +330,14 @@ context.modules = [
     }}
 ]
 """
+
+
+def _dpdfnet_command(in_name, out_name, description, model, strength=100.0):
+    """DPDFNet has no PipeWire / LADSPA plugin: conduit_dpdfnet.py makes the same in/out node
+    pair from pw-record + pw-play and runs the ONNX model between them (see its docstring)."""
+    return [_DPDFNET_PYTHON or sys.executable, str(_DPDFNET_SCRIPT), "--in", in_name, "--out", out_name,
+            "--description", f"Conduit Noise Suppression (DPDFNet) - {sanitize_description(description)}",
+            "--model", model, "--strength", f"{float(strength):.2f}"]
 
 
 def _webrtc_config(in_name, out_name, description):
@@ -335,7 +371,15 @@ class Helpers:
         atexit.register(self.stop_all)
 
     def spawn(self, config_text, key):
-        """Overridable (tests).  Returns a Popen-like object or None."""
+        """Overridable (tests).  Returns a Popen-like object or None.  `config_text` is a
+        `pipewire -c` config, or a command list for helpers that are their own program (DPDFNet;
+        its stdin stays open for live control)."""
+        if isinstance(config_text, list):
+            try:
+                return subprocess.Popen(config_text, stdin=subprocess.PIPE), None
+            except OSError as e:
+                log(f"can't start {config_text[0]}: {e}")
+                return None, None
         _HELPER_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         path = _HELPER_CONFIG_DIR / (key.replace(":", "_").replace(".", "_") + ".conf")
         path.write_text(config_text)
@@ -375,6 +419,11 @@ class Helpers:
         if entry is None:
             return
         popen = entry["popen"]
+        try:
+            if getattr(popen, "stdin", None) is not None:
+                popen.stdin.close()
+        except OSError:
+            pass
         popen.terminate()
         try:
             popen.wait(timeout=2)
@@ -402,18 +451,29 @@ class Helpers:
 
 
 def sync_ns_controls(state, snap, helpers):
-    """DeepFilterNet's strength changes live (pw-cli set-param on its filter-chain node), so it
-    can be tuned while listening -- no restart, no gap.  The value a helper was started with is
-    baked into its config; only a different value is pushed, once per change."""
+    """DeepFilterNet's / DPDFNet's strength changes live (DeepFilterNet: pw-cli set-param on its
+    filter-chain node; DPDFNet: a line on its helper's stdin), so it can be tuned while
+    listening -- no restart, no gap.  The value a helper was started with is baked into its
+    config; only a different value is pushed, once per change."""
     for box in core.all_boxes(state):
-        if core.ns_method(state, box) != "deepfilter":
+        method = core.ns_method(state, box)
+        if method not in core.STRENGTH_METHODS:
             continue
-        key = f"ns:{box}:deepfilter"
+        key = f"ns:{box}:{method}"
         if key not in helpers.procs:
             continue
         want = core.ns_strength(state, box)
         have = helpers.pushed.get(key, helpers.baked.get(key))
         if have is not None and abs(have - want) < 1e-6:
+            continue
+        if method == "dpdfnet":
+            pipe = getattr(helpers.procs[key]["popen"], "stdin", None)
+            try:
+                pipe.write(f"strength {want:.2f}\n".encode())
+                pipe.flush()
+            except (OSError, AttributeError, ValueError) as e:
+                log(f"DPDFNet {box!r}: setting strength failed: {e}")
+            helpers.pushed[key] = want
             continue
         node = snap.by_name.get(core.noise_processor_names(box, "deepfilter")[0])
         if node is None:
@@ -425,6 +485,23 @@ def sync_ns_controls(state, snap, helpers):
         helpers.pushed[key] = want
 
 
+_warned_full = set()
+
+
+def deepfilter_plugin(state, box):
+    """(plugin path, model) DeepFilterNet runs for a box; the full model falls back to the
+    low-latency one when its plugin wasn't built."""
+    model = core.ns_model(state, box, "deepfilter", capabilities())
+    if model == "full":
+        if _DEEPFILTER_FULL_LADSPA_PATH:
+            return _DEEPFILTER_FULL_LADSPA_PATH, "full"
+        if box not in _warned_full:
+            _warned_full.add(box)
+            log(f"DeepFilterNet {box!r}: the full model isn't installed (set services.conduit."
+                f"noiseSuppression.deepFilterNet.buildFullModel = true) -- using the low-latency one")
+    return _DEEPFILTER_LADSPA_PATH, "low-latency"
+
+
 def sync_helpers(state, helpers):
     wanted = set()
     for box in core.all_boxes(state):
@@ -434,7 +511,10 @@ def sync_helpers(state, helpers):
             key = f"ns:{box}:{method}"
             wanted.add(key)
 
-            def make(method=method, box=box, desc=desc):
+            model = deepfilter_plugin(state, box)[1] if method == "deepfilter" else (
+                core.ns_model(state, box, method, capabilities()) if method == "dpdfnet" else "")
+
+            def make(method=method, box=box, desc=desc, model=model):
                 in_name, out_name = core.noise_processor_names(box, method)
                 if method == "rnnoise":
                     if not _RNNOISE_LADSPA_PATH:
@@ -449,9 +529,19 @@ def sync_helpers(state, helpers):
                         return None
                     strength = core.ns_strength(state, box)
                     helpers.baked[key] = strength
-                    return _deepfilter_config(in_name, out_name, desc, strength)
+                    plugin, _m = deepfilter_plugin(state, box)
+                    return _deepfilter_config(in_name, out_name, desc, strength, plugin,
+                                              "3" if model == "full" else "3 LL")
+                if method == "dpdfnet":
+                    if not _DPDFNET_PYTHON:
+                        log(f"can't start DPDFNet for {box!r} -- CONDUIT_DPDFNET_PYTHON isn't set "
+                            f"(is services.conduit.noiseSuppression.dpdfnet.enable on, and rebuilt?)")
+                        return None
+                    strength = core.ns_strength(state, box)
+                    helpers.baked[key] = strength
+                    return _dpdfnet_command(in_name, out_name, desc, model, strength)
                 return _webrtc_config(in_name, out_name, desc)
-            helpers.ensure(key, method, make)
+            helpers.ensure(key, f"{method}:{model}" if model else method, make)
         if core.eq_enabled(state, box):
             eq = core.eq_config(state, box)
             key = f"eq:{box}"
@@ -948,6 +1038,7 @@ def _state_mtime():
 def main():
     core.ensure_config_exists()
     log(f"starting, watching {core.STATE_FILE}")
+    write_capabilities()
     rt = Runtime()
     wake = threading.Event()
     monitor = GraphMonitor(wake)

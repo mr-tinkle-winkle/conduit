@@ -198,6 +198,38 @@ check(mgr.is_on(core.HUB_MIC) and not mgr.is_on(core.NS_MIC), "Original switches
 tun.close(); QTest.qWait(30)
 check(not mgr.is_on(core.HUB_MIC) and not mgr.is_on(core.NS_MIC), "closing the tuner stops its listening")
 mgr.spawn = mgr._spawn
+
+# ---- model menus + DPDFNet in the tuner
+import conduit_dialogs as cdlg
+core.atomic_write_json(core.CONFIG_DIR / core.CAPABILITIES_FILE_NAME,
+                       {"deepfilter": True, "deepfilter_full": False, "deepfilter_model": "low-latency",
+                        "dpdfnet": True, "dpdfnet_model": "dpdfnet2", "rnnoise": True, "webrtc": True})
+m = cdlg.noise_suppression_menu(None, "deepfilter", lambda k: None, **cdlg.ns_settings(c, "mic"))
+subs = {a.text().split(":")[0]: a.menu() for a in m.actions() if a.menu() is not None}
+check("DeepFilterNet Model" in subs and "DeepFilterNet Strength" in subs, f"DeepFilterNet: strength + model menus ({list(subs)})")
+items = {a.text().split(" — ")[0]: a for a in subs["DeepFilterNet Model"].actions() if a.text()}
+check(items["Default"].isChecked() and "Low latency" in items["Default"].text(), "Default (the NixOS config's: Low latency) is picked")
+check(not items["Full"].isEnabled() and "not installed" in items["Full"].text(), "Full is greyed out until it's built")
+items["Low latency"].trigger(); QTest.qWait(30)
+check(core.load_state()["mic"].get("deepfilter_model") == "low-latency", "picking a model saves it for this device")
+items["Default"].trigger(); QTest.qWait(30)
+check("deepfilter_model" not in core.load_state()["mic"], "Default goes back to the NixOS config's")
+core.set_noise_suppression(c.state, "mic", "dpdfnet"); c.commit(); QTest.qWait(30)
+m = cdlg.noise_suppression_menu(None, "dpdfnet", lambda k: None, **cdlg.ns_settings(c, "mic"))
+subs = {a.text().split(":")[0]: a.menu() for a in m.actions() if a.menu() is not None}
+items = {a.text().split(" — ")[0]: a for a in subs.get("DPDFNet Model", m).actions() if a.text()}
+check("DPDFNet Strength" in subs and "DPDFNet-8" in items and items["DPDFNet-8"].isEnabled(), "DPDFNet: strength + model menus")
+items["DPDFNet-8"].trigger(); QTest.qWait(30)
+check(core.load_state()["mic"].get("dpdfnet_model") == "dpdfnet8", "DPDFNet-8 picked")
+labels = [a.text() for a in m.actions()]
+check(any(t.startswith("DPDFNet (newest") for t in labels), "DPDFNet is in the method list")
+tun = conduit_nstune.open_tuner(None, c, "mic"); QTest.qWait(50)
+check(tun.slider.isEnabled() and "DPDFNet" in tun.method.text() and "DPDFNet-8" in tun.method.text(),
+      f"the tuner tunes DPDFNet too ({tun.method.text()!r})")
+tun.close()
+core.atomic_write_json(core.CONFIG_DIR / core.CAPABILITIES_FILE_NAME, {"dpdfnet": False})
+check(cdlg.method_label("dpdfnet", "DPDFNet").endswith("(not installed)"), "a method that isn't installed says so")
+(core.CONFIG_DIR / core.CAPABILITIES_FILE_NAME).unlink()
 core.set_noise_suppression(c.state, "mic", "none"); c.commit()
 
 # entry points

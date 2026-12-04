@@ -647,7 +647,107 @@ def test_deepfilternet():
           "switching to RNNoise replaces it")
 
 
+def test_ns_models_and_dpdfnet():
+    print("-- DeepFilterNet model choice, DPDFNet")
+    use_tmp_config()
+    pw, ids = standard_graph()
+    pw.install(core, daemon)
+    saved = (daemon._DEEPFILTER_FULL_LADSPA_PATH, daemon._DEEPFILTER_DEFAULT_MODEL, daemon._DPDFNET_PYTHON,
+             daemon._DPDFNET_DEFAULT_MODEL)
+    daemon._DEEPFILTER_FULL_LADSPA_PATH = None
+    daemon._DEEPFILTER_DEFAULT_MODEL = "low-latency"
+    daemon._DPDFNET_PYTHON = "/fake/python3"
+    daemon._DPDFNET_DEFAULT_MODEL = "dpdfnet2"
+    try:
+        st = core.default_state()
+        app = core.new_cell(st, "Chromium input", "mic")
+        for ch in ("FL", "FR"):
+            core.new_link(st, core.HUB_MIC, ch, app["id"], ch)
+        core.set_noise_suppression(st, "mic", "deepfilter")
+        core.save_state(st)
+        configs = []
+        rt = daemon.Runtime()
+        spawn = fake_spawn(pw)
+        rt.helpers.spawn = lambda text, key: (configs.append(text), spawn(text, key))[1]
+        cycles(pw, 4, rt)
+        check(configs and "/fake/libdeep_filter_ladspa.so" in configs[-1] and "DeepFilterNet3 LL" in configs[-1],
+              "default model: the low-latency plugin")
+        caps = daemon.capabilities()
+        check(caps["deepfilter_full"] is False and caps["dpdfnet"] is True and caps["deepfilter_model"] == "low-latency",
+              f"capabilities: {caps}")
+        daemon.write_capabilities()
+        check(core.read_capabilities() == caps and not core.ns_available("deepfilter", "full")
+              and core.ns_available("dpdfnet"), "written for the GUI, which greys out what isn't installed")
+        # picking the full model without its plugin: keeps running the low-latency one
+        st = core.load_state(); core.set_ns_model(st, "mic", "deepfilter", "full"); core.save_state(st)
+        n = len(configs)
+        cycles(pw, 3, rt)
+        check(len(configs) == n, "full model not installed -> no restart, stays on low latency")
+        # now it's installed (buildFullModel): the helper restarts on the full plugin
+        daemon._DEEPFILTER_FULL_LADSPA_PATH = "/fake/full/libdeep_filter_ladspa.so"
+        cycles(pw, 3, rt)
+        check(len(configs) == n + 1 and "/fake/full/libdeep_filter_ladspa.so" in configs[-1]
+              and "(DeepFilterNet3) - " in configs[-1],
+              "full model -> restarted on the full plugin")
+        check(core.ns_model(core.load_state(), "mic", "deepfilter") == "full", "the choice is saved per device")
+        # declarative default (CONDUIT_DEEPFILTER_MODEL=full) applies when nothing's picked in the app
+        st = core.load_state(); core.set_ns_model(st, "mic", "deepfilter", None); core.save_state(st)
+        daemon._DEEPFILTER_DEFAULT_MODEL = "full"
+        n = len(configs)
+        cycles(pw, 3, rt)
+        check(len(configs) == n, "Default + NixOS default 'full' -> keeps the full plugin")
+        daemon._DEEPFILTER_DEFAULT_MODEL = "low-latency"
+        cycles(pw, 3, rt)
+        check(len(configs) == n + 1 and "/fake/libdeep_filter_ladspa.so" in configs[-1], "...and follows the default")
+
+        # DPDFNet
+        st = core.load_state(); core.set_noise_suppression(st, "mic", "dpdfnet"); st["mic"]["ns_strength"] = 12.0
+        core.save_state(st)
+        cycles(pw, 4, rt)
+        nin_name, nout_name = core.noise_processor_names("mic", "dpdfnet")
+        nin, nout = pw.node_by_name(nin_name), pw.node_by_name(nout_name)
+        cmd = spawn.commands[-1] if spawn.commands else []
+        check(nin is not None and nout is not None and "ns:mic:dpdfnet" in rt.helpers.procs,
+              "picking DPDFNet starts its helper")
+        check(cmd[:2] == ["/fake/python3", str(daemon._DPDFNET_SCRIPT)] and cmd[cmd.index("--model") + 1] == "dpdfnet2"
+              and cmd[cmd.index("--strength") + 1] == "12.00", f"its command: {cmd}")
+        check(links_between(pw, ids["vmic"], nin) and links_between(pw, nout, ids["chromium_in"]),
+              "mic -> DPDFNet -> the app")
+        check(pw.node_by_name(core.noise_processor_names("mic", "deepfilter")[0]) is None, "DeepFilterNet stopped")
+        proc = rt.helpers.procs["ns:mic:dpdfnet"]["popen"]
+        st = core.load_state(); st["mic"]["ns_strength"] = 30.0; core.save_state(st)
+        cycles(pw, 3, rt)
+        check(proc.stdin.lines == ["strength 30.00\n"] and rt.helpers.procs["ns:mic:dpdfnet"]["popen"] is proc,
+              f"strength goes to its stdin live, once, no restart ({proc.stdin.lines})")
+        st = core.load_state(); core.set_ns_model(st, "mic", "dpdfnet", "dpdfnet8"); core.save_state(st)
+        cycles(pw, 4, rt)
+        cmd = spawn.commands[-1]
+        check(rt.helpers.procs["ns:mic:dpdfnet"]["popen"] is not proc and cmd[cmd.index("--model") + 1] == "dpdfnet8"
+              and cmd[cmd.index("--strength") + 1] == "30.00", "another model restarts it with that model")
+        check(core.cell_label(core.load_state(), core.NS_MIC) == "Noise Suppression (DPDFNet)", "named in the graph")
+        # custom conduits keep their model choices through save / load
+        st = core.load_state()
+        c = core.add_conduit(st, "Stream")
+        if c is not None:
+            c["as_microphone"] = True
+            core.set_noise_suppression(st, f"custom.{c['id']}", "dpdfnet")
+            core.set_ns_model(st, f"custom.{c['id']}", "dpdfnet", "dpdfnet8")
+            core.save_state(st)
+            check(core.ns_model(core.load_state(), f"custom.{c['id']}", "dpdfnet") == "dpdfnet8",
+                  "a custom conduit's model choice survives a reload")
+        daemon._DPDFNET_PYTHON = None
+        rt2 = daemon.Runtime()
+        rt2.helpers.spawn = fake_spawn(pw)
+        rt.helpers.stop_all()
+        cycles(pw, 3, rt2)
+        check("ns:mic:dpdfnet" not in rt2.helpers.procs, "not installed -> not started (logged)")
+    finally:
+        (daemon._DEEPFILTER_FULL_LADSPA_PATH, daemon._DEEPFILTER_DEFAULT_MODEL, daemon._DPDFNET_PYTHON,
+         daemon._DPDFNET_DEFAULT_MODEL) = saved
+
+
 if __name__ == "__main__":
+    test_ns_models_and_dpdfnet()
     test_deepfilternet()
     test_volume_memory()
     test_soundboard_routing()
