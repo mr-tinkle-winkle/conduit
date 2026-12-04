@@ -63,7 +63,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import conduit_core as core  # noqa: E402
 import conduit_eq  # noqa: E402
 
-SLOW_INTERVAL = 2.0             # how often values PipeWire doesn't report back are re-pinned
+SLOW_INTERVAL = 2.0             # how often values PipeWire doesn't report back are re-pinned ...
+SLOW_INTERVAL_IDLE = 20.0       # ... once the graph has been quiet for QUIET_AFTER seconds
+QUIET_AFTER = 10.0
+SAFETY_POLL_S = 20.0            # with live graph events, a timed full check is only a safety net
 EVENT_DEBOUNCE = 0.02           # let a burst of graph events settle before reconciling
 MIN_CYCLE_GAP = 0.1             # never reconcile more often than this ...
 BUSY_CYCLE_GAP = 0.5            # ... and back off to this when the graph keeps changing
@@ -947,8 +950,11 @@ def main():
     log(f"starting, watching {core.STATE_FILE}")
     rt = Runtime()
     wake = threading.Event()
-    GraphMonitor(wake).start()
+    monitor = GraphMonitor(wake)
+    monitor.start()
     printed = False
+    last_text = None                      # the last pw-dump, to skip work when nothing changed
+    last_change = time.monotonic()
     last_cycle = last_slow = 0.0
     seen_mtime = object()
     state = core.load_state()
@@ -964,8 +970,14 @@ def main():
             now = time.monotonic()
             mtime = _state_mtime()
             state_changed = mtime != seen_mtime
+            # Idle cost: with live events (instant mode, monitor running) every change wakes us
+            # anyway, so the timed check only has to be a safety net; and once nothing has changed
+            # for a while, re-pinning values (wpctl calls) can slow down too.
+            if cfg["instant"] and monitor.alive:
+                poll = max(poll, SAFETY_POLL_S)
+            quiet = now - last_change > QUIET_AFTER
             poll_due = now - last_cycle >= poll
-            slow_due = now - last_slow >= SLOW_INTERVAL
+            slow_due = now - last_slow >= (SLOW_INTERVAL_IDLE if quiet else SLOW_INTERVAL)
             if not (fired or state_changed or poll_due):
                 continue
             if fired and not state_changed:
@@ -979,9 +991,19 @@ def main():
             if state_changed:
                 seen_mtime = mtime
                 state = core.load_state()
-            snap = core.Snapshot.capture(log)
+            text = core.pw_dump_text(log)
             last_cycle = time.monotonic()
             recent.append(last_cycle)
+            if text is not None and text == last_text and not state_changed and not slow_due:
+                continue                          # an event that changed nothing we can see
+            if text != last_text:
+                last_change = last_cycle
+            last_text = text
+            try:
+                snap = core.Snapshot(json.loads(text) if text else [])
+            except ValueError as e:
+                log(f"pw-dump error: {e}")
+                snap = core.Snapshot([])
             if not snap.ok:
                 last_slow = last_cycle
                 continue

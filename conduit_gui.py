@@ -330,13 +330,16 @@ class ConduitWindow(QMainWindow):
         a.setChecked(cfg["instant"])
         a.triggered.connect(lambda on: change(instant=bool(on)))
         menu.addSeparator()
-        t = menu.addAction("Also re-check every" if cfg["instant"] else "Check every")
+        t = menu.addAction("Without instant events, check every" if cfg["instant"] else "Check every")
         t.setEnabled(False)
         for ms in core.POLL_CHOICES_MS:
             a = menu.addAction("    " + self._poll_label(ms) + ("   (uses more CPU)" if ms <= 250 else ""))
             a.setCheckable(True)
             a.setChecked(cfg["poll_ms"] == ms)
             a.triggered.connect(lambda _=False, m=ms: change(poll_ms=m))
+        if cfg["instant"]:
+            n = menu.addAction("(with instant on, a full re-check runs every 20 s as a safety net)")
+            n.setEnabled(False)
         menu.addSeparator()
         a = menu.addAction("Remember device volumes (put them back after a reboot)")
         a.setCheckable(True)

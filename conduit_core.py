@@ -850,6 +850,19 @@ def cell_label(state: dict, cell_id: str) -> str:
 # PipeWire graph
 # ---------------------------------------------------------------------------
 
+def pw_dump_text(log=print) -> "str | None":
+    """The raw `pw-dump` JSON text (None when it failed)."""
+    try:
+        return subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=10, check=True).stdout
+    except FileNotFoundError:
+        log("conduit: pw-dump not found on PATH")
+    except subprocess.CalledProcessError as e:
+        log(f"conduit: pw-dump failed (exit {e.returncode}): {e.stderr.strip()}")
+    except subprocess.SubprocessError as e:
+        log(f"conduit: pw-dump error: {e}")
+    return None
+
+
 def pw_dump(log=print):
     try:
         out = subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=10, check=True).stdout
