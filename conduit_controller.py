@@ -162,11 +162,16 @@ class Controller(QObject):
         if not self.dirty:
             self.state = disk
         else:
-            # keep pending edits; take only what the daemon writes (event blocks)
+            # keep pending edits; take only what the daemon writes (event blocks, and a mute
+            # pressed outside Conduit, e.g. in KDE Plasma's tray)
             blocks = {c["id"]: c.get("blocked", False) for c in disk["cells"]}
             for c in self.state["cells"]:
                 if c["id"] in blocks:
                     c["blocked"] = blocks[c["id"]]
+            for box in core.all_boxes(self.state):
+                mine, theirs = core.hub_config(self.state, box), core.hub_config(disk, box)
+                if mine and theirs and "muted" in theirs:
+                    mine["muted"] = theirs["muted"]
         self._last_written = copy.deepcopy(disk)
         self._recompute()
         self.state_changed.emit()

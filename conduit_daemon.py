@@ -204,6 +204,7 @@ class Applied:
     def set_mute(self, node, muted, force=False):
         if node.mute is not None:
             if node.mute == muted:
+                self.mute[node.id] = muted          # (what it is now: see sync_mutes)
                 return
         elif not force and self.mute.get(node.id) == muted:
             return
@@ -218,6 +219,7 @@ def sync_gain_nodes(specs, snap, applied, slow):
             create_dynamic_node(name, "Conduit Gain", "Audio/Sink", ("FL", "FR") if stereo else ("MONO",))
         else:
             applied.set_volume(node, volume, VOLUME_BOOST_LIMIT, force=slow)
+            applied.set_mute(node, False, force=slow)       # internal: a mute here is silent audio
     for node in list(snap.nodes.values()):
         if node.name.startswith(core.GAIN_NODE_PREFIX) and node.name not in specs:
             destroy_dynamic_node(node.id, node.name)
@@ -713,7 +715,80 @@ def _load_master_cache():
         return {}
 
 
-def enforce_master_controls(state, snap, applied, slow):
+def _hub_node_name(box):
+    if box == "speaker":
+        return core.VIRTUAL_SPEAKER
+    if box == "mic":
+        return core.VIRTUAL_MIC
+    return core.custom_node_name(box.split(".", 1)[1])
+
+
+def mute_chain(state, box, snap, mic_default=None):
+    """(front node, [every node of the box's chain]).  The front is the node the system and
+    KDE Plasma's tray see as the device -- for the mic that's the default source, i.e. the
+    noise suppressor's / equaliser's output when they're on -- so Conduit's mute lives there,
+    where the tray's mute button can see and undo it.  The rest of the chain stays unmuted."""
+    base = snap.by_name.get(_hub_node_name(box))
+    chain = [base, *core.eq_nodes(state, box, snap)]
+    m = core.ns_method(state, box)
+    if m in core.NOISE_SUPPRESSION_METHODS:
+        chain += [snap.by_name.get(n) for n in core.noise_processor_names(box, m)]
+    chain = [n for n in dict.fromkeys(chain) if n is not None]
+    front = base
+    if box == "mic" and mic_default is not None and mic_default in chain:
+        front = mic_default
+    return front, chain
+
+
+def _persist_mute(box, muted):
+    """Write one hub's mute into state.json (re-read first so a GUI edit isn't overwritten)."""
+    raw = core.read_raw_state()
+    if not isinstance(raw, dict) or core.is_v1(raw):
+        return
+    if box in ("speaker", "mic"):
+        hub = raw.get(box)
+    else:
+        cid = box.split(".", 1)[1]
+        hub = next((c for c in (raw.get("custom") or {}).get("conduits", [])
+                    if isinstance(c, dict) and str(c.get("id")) == cid), None)
+    if not isinstance(hub, dict):
+        return
+    hub["muted"] = bool(muted)
+    try:
+        core.atomic_write_json(core.STATE_FILE, raw)
+    except OSError as e:
+        log(f"couldn't save the mute: {e}")
+
+
+def sync_mutes(state, snap, applied, slow, mic_default=None):
+    """One mute per Conduit device, wherever it was pressed.
+
+    - Muted outside Conduit (KDE Plasma's tray, volume keys, pavucontrol) -- on the front node
+      or anywhere in the chain: that becomes Conduit's mute (saved, so the app shows it and its
+      Unmute works) instead of being fought or, on a node nobody unmutes, left silent for good.
+    - Then it's applied to the front node only; every other node of the chain is unmuted."""
+    for box in core.all_boxes(state):
+        hub = core.hub_config(state, box)
+        if not hub:
+            continue
+        front, chain = mute_chain(state, box, snap, mic_default)
+        if front is None:
+            continue
+        flipped = [n for n in chain if n.mute is not None and n.id in applied.mute
+                   and bool(n.mute) != applied.mute[n.id]]
+        if flipped:
+            n = flipped[0]
+            if bool(n.mute) != bool(hub.get("muted")):
+                hub["muted"] = bool(n.mute)
+                log(f"mute: {n.display_label!r} was {'muted' if n.mute else 'unmuted'} outside Conduit "
+                    f"(system tray?) -> {core.box_label(state, box)} {'muted' if n.mute else 'unmuted'}")
+                _persist_mute(box, hub["muted"])
+        want = bool(hub.get("muted"))
+        for n in chain:
+            applied.set_mute(n, want if n is front else False, force=slow or n.id not in applied.mute)
+
+
+def enforce_master_controls(state, snap, applied, slow, mic_default=None):
     """Master volume: 1.0 means "leave the device's volume alone" -- except right after it was
     something else, when it is put back to 1.0 once (remembered across restarts)."""
     boosted = _load_master_cache()
@@ -734,7 +809,7 @@ def enforce_master_controls(state, snap, applied, slow):
             applied.set_volume(node, 1.0, MASTER_VOLUME_BOOST_LIMIT, force=True)
             del boosted[name]
             changed = True
-        applied.set_mute(node, bool(hub["muted"]), force=slow)
+    sync_mutes(state, snap, applied, slow, mic_default)
     if changed:
         try:
             core.atomic_write_json(_master_cache_path(), boosted)
@@ -866,13 +941,19 @@ class VolumeMemory:
         except OSError:
             pass
 
+    @staticmethod
+    def _tracks_mute(node):
+        """Conduit's own devices' mute is Conduit's setting (state.json, sync_mutes), never
+        remembered here: a remembered mute would come back on every restart / reboot."""
+        return node.mute is not None and not node.is_ours
+
     def _differs(self, node, want):
         return (abs(node.volume - want["volume"]) > self.TOLERANCE
-                or (node.mute is not None and bool(node.mute) != bool(want.get("mute", False))))
+                or (self._tracks_mute(node) and bool(node.mute) != bool(want.get("mute", False))))
 
     def _apply(self, node, want):
         run(["wpctl", "set-volume", str(node.id), f"{want['volume']:.4f}"])
-        if node.mute is not None and bool(node.mute) != bool(want.get("mute", False)):
+        if self._tracks_mute(node) and bool(node.mute) != bool(want.get("mute", False)):
             run(["wpctl", "set-mute", str(node.id), "1" if want.get("mute") else "0"])
 
     def sync(self, state, snap, now=None):
@@ -912,10 +993,10 @@ class VolumeMemory:
                     if new or node.name in locks:
                         why = "restoring" if new else "holding locked"
                         log(f"volume: {why} {node.display_label!r} at {want['volume']:.2f}"
-                            + (" (muted)" if want.get("mute") else ""))
+                            + (" (muted)" if want.get("mute") and not node.is_ours else ""))
                     self._apply(node, want)
                 continue
-            cur = {"volume": round(float(node.volume), 4), "mute": bool(node.mute)}
+            cur = {"volume": round(float(node.volume), 4), "mute": bool(node.mute) and not node.is_ours}
             if want is None or self._differs(node, want):
                 self.mem[node.name] = {**cur, "label": node.display_label}
                 self.dirty = True
@@ -985,7 +1066,7 @@ def run_cycle(state, snap, rt, slow=True, now=None):
             rt.helpers.last_start.pop(key, None)
     rt.eq.sync(state, snap, rt.helpers, now)
     enforce_defaults(snap, plan.mic_default, slow)
-    enforce_master_controls(state, snap, rt.applied, slow)
+    enforce_master_controls(state, snap, rt.applied, slow, plan.mic_default)
     rt.volumes.sync(state, snap, now)
     fired = rt.events.step(state, snap, now)
     return EventEngine.apply(state, fired) if fired else False

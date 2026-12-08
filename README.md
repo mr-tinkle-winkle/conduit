@@ -304,6 +304,16 @@ stay pinned rather than drift.
 Every Custom Conduit has the same Vol/Mute pair for its own base
 device (see above).
 
+**Muting from KDE Plasma's tray (or volume keys, pavucontrol) is the same
+mute as Conduit's.** The tray mutes the default input / output, which for
+the mic is the noise suppressor's or equaliser's output when they're on;
+the daemon notices, saves it as Conduit's mute (so the app shows it and
+its Unmute works) and keeps it on that node, where the tray can undo it.
+A mute that lands anywhere else in the chain is moved there; the rest of
+the chain always stays unmuted. Volume memory never remembers a mute for
+Conduit's own devices, so a mute can't come back on its own after a
+restart or reboot.
+
 ### Command-line flags
 
 The same volume and mute controls are scriptable without opening the

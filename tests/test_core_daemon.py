@@ -746,7 +746,64 @@ def test_ns_models_and_dpdfnet():
          daemon._DPDFNET_DEFAULT_MODEL) = saved
 
 
+def test_mute_from_tray():
+    """Muting the mic / speakers outside Conduit (KDE Plasma's tray) is adopted, not fought or
+    left on a node Conduit never unmutes."""
+    print("-- mute from the system tray")
+    use_tmp_config()
+    pw, ids = standard_graph()
+    pw.install(core, daemon)
+    st = core.default_state()
+    core.set_noise_suppression(st, "mic", "rnnoise")
+    core.save_state(st)
+    rt = cycles(pw, 4)
+    nsout = pw.node_by_name(core.noise_processor_names("mic", "rnnoise")[1])
+    vmic, vspk = ids["vmic"], ids["vspk"]
+    check(nsout is not None and not pw.mutes.get(nsout) and not pw.mutes.get(vmic), "starts unmuted")
+    pw.mutes[nsout] = True                         # the tray mutes the default source (the NS output)
+    cycles(pw, 3, rt)
+    check(core.load_state()["mic"]["muted"] is True, "the tray's mute becomes Conduit's mute (saved)")
+    check(pw.mutes.get(nsout) is True and not pw.mutes.get(vmic), "...stays on the default source, where the tray can undo it")
+    pw.mutes[nsout] = False                        # the tray unmutes
+    cycles(pw, 3, rt)
+    check(core.load_state()["mic"]["muted"] is False and not pw.mutes.get(nsout), "the tray's unmute works too")
+    pw.mutes[vmic] = True                          # something mutes the Virtual Mic behind the suppressor
+    cycles(pw, 3, rt)
+    check(core.load_state()["mic"]["muted"] is True and pw.mutes.get(nsout) is True and not pw.mutes.get(vmic),
+          "a mute inside the chain moves to the default source (visible in the tray)")
+    st = core.load_state(); st["mic"]["muted"] = False; core.save_state(st)    # Conduit's own Unmute
+    cycles(pw, 3, rt)
+    check(not pw.mutes.get(nsout) and not pw.mutes.get(vmic), "Conduit's Unmute clears it everywhere")
+    st = core.load_state(); st["mic"]["muted"] = True; core.save_state(st)
+    cycles(pw, 2, rt)
+    st = core.load_state(); core.set_noise_suppression(st, "mic", "none"); core.save_state(st)
+    cycles(pw, 4, rt)
+    check(pw.mutes.get(vmic) is True and core.load_state()["mic"]["muted"] is True,
+          "noise suppression off while muted: the mute moves to the Virtual Mic")
+    st = core.load_state(); st["mic"]["muted"] = False; core.save_state(st)
+    cycles(pw, 2, rt)
+    pw.mutes[vspk] = True                          # the tray mutes the speakers
+    cycles(pw, 3, rt)
+    check(pw.mutes.get(vspk) is True and core.load_state()["speaker"]["muted"] is True,
+          "the speakers' tray mute is adopted, not undone")
+    pw.mutes[vspk] = False
+    cycles(pw, 3, rt)
+    check(core.load_state()["speaker"]["muted"] is False, "...and its unmute")
+    # a stale mute at start-up (WirePlumber restoring an old one) loses to Conduit's state
+    rt.volumes.save(1e12)
+    mem = json.loads((core.CONFIG_DIR / daemon.VOLUME_MEMORY_FILE_NAME).read_text())
+    check(not any(v.get("mute") for k, v in mem.items() if k.startswith("conduit_")),
+          "volume memory never keeps a mute for Conduit's own devices")
+    mem["conduit_virtual_mic"] = {"volume": 1.0, "mute": True}   # an old file from before this fix
+    (core.CONFIG_DIR / daemon.VOLUME_MEMORY_FILE_NAME).write_text(json.dumps(mem))
+    pw.mutes[vmic] = True
+    rt = cycles(pw, 3, new_runtime(pw))
+    check(not pw.mutes.get(vmic) and core.load_state()["mic"]["muted"] is False,
+          "after a restart a leftover mute is cleared, not restored or adopted")
+
+
 if __name__ == "__main__":
+    test_mute_from_tray()
     test_ns_models_and_dpdfnet()
     test_deepfilternet()
     test_volume_memory()
