@@ -756,7 +756,7 @@ def test_mute_from_tray():
     st = core.default_state()
     core.set_noise_suppression(st, "mic", "rnnoise")
     core.save_state(st)
-    rt = cycles(pw, 4)
+    rt = cycles(pw, 6)                             # past the start-up hold
     nsout = pw.node_by_name(core.noise_processor_names("mic", "rnnoise")[1])
     vmic, vspk = ids["vmic"], ids["vspk"]
     check(nsout is not None and not pw.mutes.get(nsout) and not pw.mutes.get(vmic), "starts unmuted")
@@ -797,9 +797,17 @@ def test_mute_from_tray():
     mem["conduit_virtual_mic"] = {"volume": 1.0, "mute": True}   # an old file from before this fix
     (core.CONFIG_DIR / daemon.VOLUME_MEMORY_FILE_NAME).write_text(json.dumps(mem))
     pw.mutes[vmic] = True
-    rt = cycles(pw, 3, new_runtime(pw))
+    rt = cycles(pw, 1, new_runtime(pw))
     check(not pw.mutes.get(vmic) and core.load_state()["mic"]["muted"] is False,
           "after a restart a leftover mute is cleared, not restored or adopted")
+    pw.mutes[vmic] = True                          # WirePlumber re-applies its saved mute a moment later
+    cycles(pw, 1, rt)
+    check(not pw.mutes.get(vmic) and core.load_state()["mic"]["muted"] is False,
+          "...and a stale mute right after start-up is undone, not adopted")
+    cycles(pw, 4, rt)
+    pw.mutes[vmic] = True                          # later: a real mute from the tray
+    cycles(pw, 2, rt)
+    check(core.load_state()["mic"]["muted"] is True, "after the hold, the tray's mute is adopted again")
 
 
 if __name__ == "__main__":

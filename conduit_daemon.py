@@ -186,9 +186,10 @@ class Applied:
     def __init__(self):
         self.volume = {}     # node id -> volume
         self.mute = {}       # node id -> bool
+        self.seen_at = {}    # node id -> when it appeared (sync_mutes' start-up hold)
 
     def forget_missing(self, snap):
-        for d in (self.volume, self.mute):
+        for d in (self.volume, self.mute, self.seen_at):
             for nid in [k for k in d if k not in snap.nodes]:
                 del d[nid]
 
@@ -760,13 +761,20 @@ def _persist_mute(box, muted):
         log(f"couldn't save the mute: {e}")
 
 
-def sync_mutes(state, snap, applied, slow, mic_default=None):
+MUTE_HOLD_S = 8.0     # a node's first seconds: its mute is set, not adopted (WirePlumber restores)
+
+
+def sync_mutes(state, snap, applied, slow, mic_default=None, now=None):
     """One mute per Conduit device, wherever it was pressed.
 
     - Muted outside Conduit (KDE Plasma's tray, volume keys, pavucontrol) -- on the front node
       or anywhere in the chain: that becomes Conduit's mute (saved, so the app shows it and its
       Unmute works) instead of being fought or, on a node nobody unmutes, left silent for good.
-    - Then it's applied to the front node only; every other node of the chain is unmuted."""
+    - Then it's applied to the front node only; every other node of the chain is unmuted.
+    - For MUTE_HOLD_S after a node appears (a reboot, a helper restart) Conduit's mute is
+      enforced, not adopted: WirePlumber re-applies a mute it saved a moment after the node
+      appears, and that stale mute must not become Conduit's."""
+    now = time.monotonic() if now is None else now
     for box in core.all_boxes(state):
         hub = core.hub_config(state, box)
         if not hub:
@@ -774,8 +782,10 @@ def sync_mutes(state, snap, applied, slow, mic_default=None):
         front, chain = mute_chain(state, box, snap, mic_default)
         if front is None:
             continue
+        for n in chain:
+            applied.seen_at.setdefault(n.id, now)
         flipped = [n for n in chain if n.mute is not None and n.id in applied.mute
-                   and bool(n.mute) != applied.mute[n.id]]
+                   and bool(n.mute) != applied.mute[n.id] and now - applied.seen_at[n.id] >= MUTE_HOLD_S]
         if flipped:
             n = flipped[0]
             if bool(n.mute) != bool(hub.get("muted")):
@@ -788,7 +798,7 @@ def sync_mutes(state, snap, applied, slow, mic_default=None):
             applied.set_mute(n, want if n is front else False, force=slow or n.id not in applied.mute)
 
 
-def enforce_master_controls(state, snap, applied, slow, mic_default=None):
+def enforce_master_controls(state, snap, applied, slow, mic_default=None, now=None):
     """Master volume: 1.0 means "leave the device's volume alone" -- except right after it was
     something else, when it is put back to 1.0 once (remembered across restarts)."""
     boosted = _load_master_cache()
@@ -809,7 +819,7 @@ def enforce_master_controls(state, snap, applied, slow, mic_default=None):
             applied.set_volume(node, 1.0, MASTER_VOLUME_BOOST_LIMIT, force=True)
             del boosted[name]
             changed = True
-    sync_mutes(state, snap, applied, slow, mic_default)
+    sync_mutes(state, snap, applied, slow, mic_default, now)
     if changed:
         try:
             core.atomic_write_json(_master_cache_path(), boosted)
@@ -1066,7 +1076,7 @@ def run_cycle(state, snap, rt, slow=True, now=None):
             rt.helpers.last_start.pop(key, None)
     rt.eq.sync(state, snap, rt.helpers, now)
     enforce_defaults(snap, plan.mic_default, slow)
-    enforce_master_controls(state, snap, rt.applied, slow, plan.mic_default)
+    enforce_master_controls(state, snap, rt.applied, slow, plan.mic_default, now)
     rt.volumes.sync(state, snap, now)
     fired = rt.events.step(state, snap, now)
     return EventEngine.apply(state, fired) if fired else False
