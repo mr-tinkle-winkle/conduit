@@ -285,6 +285,23 @@ for wdg in w.findChildren(__import__("PySide6.QtWidgets", fromlist=["QWidget"]).
         bad.append((type(wdg).__name__, ss[:40]))
 check(not bad, f"no unscoped stylesheets {bad[:3]}")
 
+# ---- narrow windows: the headers and toolbar wrap instead of setting the window's minimum width
+print("-- minimum width")
+mw = w.minimumSizeHint().width()
+check(mw <= 600, f"the window goes down to {mw} px (was 1031 before the headers wrapped)")
+from conduit_header import BoxHeader
+w.btn_list.click(); QTest.qWait(200)
+hs = {h.box: h for h in w.findChildren(BoxHeader) if h.isVisible()}
+check(hs["speaker"].limit.isVisible() and not hs["mic"].limit.isVisible(),
+      "the List tab has the Loudness Limit button (outputs only, not the mic)")
+core.set_limiter(w.c.state, "speaker", True, 90); w.c.commit(); QTest.qWait(100)
+check(hs["speaker"].limit.text() == "Limit 90 dB ●", f"it shows the level when on ({hs['speaker'].limit.text()})")
+w.resize(520, 800); QTest.qWait(300)
+mh = hs["mic"]
+check(all(x.isVisible() and x.geometry().bottom() <= mh.height() for x in (mh.mute, mh.vol)),
+      "at 520 px every header control still fits (the header grows taller instead)")
+w.btn_graph.click(); w.resize(1500, 950); QTest.qWait(200)
+
 print("\n" + ("ALL PASS" if not FAILS else f"{len(FAILS)} FAILED"))
 w.c._auto_timer.stop()
 sys.exit(1 if FAILS else 0)

@@ -6,14 +6,117 @@ Vol / Mute, and -- in the graph editor -- fullscreen.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QPoint, QTimer, Signal
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt, QPoint, QRect, QSize, QTimer, Signal
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QLayout, QSizePolicy, QVBoxLayout, QWidget
 
 import qt_ui_kit as kit
 
 import conduit_core as core
 import conduit_dialogs as dlg
 import conduit_skins as skins
+
+
+class FlowLayout(QLayout):
+    """Lays its widgets out in a row and wraps them onto more rows when there isn't room, so a
+    header asks for the width of its widest control, not of all of them side by side (that sum
+    used to set the whole window's minimum width).  `align_right`: each row hugs the right edge,
+    like the old stretch-then-controls row did."""
+
+    def __init__(self, parent=None, spacing=8, align_right=False):
+        super().__init__(parent)
+        self.setContentsMargins(0, 0, 0, 0)
+        self._items = []
+        self._spacing = spacing
+        self.align_right = align_right
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, i):
+        return self._items[i] if 0 <= i < len(self._items) else None
+
+    def takeAt(self, i):
+        return self._items.pop(i) if 0 <= i < len(self._items) else None
+
+    def expandingDirections(self):
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        return self._do_layout(QRect(0, 0, width, 0), apply=False)
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self._do_layout(rect, apply=True)
+
+    def sizeHint(self):
+        """Everything on one line."""
+        visible = [i for i in self._items if not i.isEmpty()]
+        if not visible:
+            return QSize(0, 0)
+        w = sum(i.sizeHint().width() for i in visible) + self._spacing * (len(visible) - 1)
+        return QSize(w, max(i.sizeHint().height() for i in visible))
+
+    def minimumSize(self):
+        """The widest single control."""
+        size = QSize()
+        for i in self._items:
+            if not i.isEmpty():
+                size = size.expandedTo(i.minimumSize())
+        return size
+
+    def _do_layout(self, rect, apply):
+        lines, line, line_w = [], [], 0
+        for item in self._items:
+            if item.isEmpty():
+                continue
+            w = item.sizeHint().width()
+            if line and line_w + self._spacing + w > rect.width():
+                lines.append((line, line_w))
+                line, line_w = [], 0
+            line_w += (self._spacing if line else 0) + w
+            line.append(item)
+        if line:
+            lines.append((line, line_w))
+        y = rect.y()
+        for items, lw in lines:
+            h = max(i.sizeHint().height() for i in items)
+            x = rect.x() + (max(0, rect.width() - lw) if self.align_right else 0)
+            for i in items:
+                sh = i.sizeHint()
+                if apply:
+                    i.setGeometry(QRect(QPoint(x, y + (h - sh.height()) // 2), sh))
+                x += sh.width() + self._spacing
+            y += h + self._spacing
+        return y - rect.y() - (self._spacing if lines else 0)
+
+
+class FlowBox(QWidget):
+    """Holds a FlowLayout.  Not every layout above asks for height-for-width (the list editor's
+    panels don't), so on each resize it claims the height its wrapped rows need outright."""
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        lay = self.layout()
+        if lay is not None:
+            h = lay.heightForWidth(self.width())
+            if h != self.minimumHeight():
+                self.setMinimumHeight(h)
+
+
+def flow_box(align_right=False, spacing=8):
+    """A widget holding a FlowLayout, sized height-for-width so wrapping grows it downward."""
+    box = FlowBox()
+    flow = FlowLayout(box, spacing=spacing, align_right=align_right)
+    sp = QSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+    sp.setHeightForWidth(True)
+    box.setSizePolicy(sp)
+    return box, flow
 
 
 class BoxHeader(QWidget):
@@ -29,11 +132,10 @@ class BoxHeader(QWidget):
         row1 = QHBoxLayout()
         row1.setSpacing(8)
         outer.addLayout(row1)
-        # Custom Conduits carry more controls: name on its own row, the rest below
-        h = QHBoxLayout() if self.is_custom else row1
-        h.setSpacing(8)
-        if self.is_custom:
-            outer.addLayout(h)
+        # Custom Conduits carry more controls: name on its own row, the rest below.  The controls
+        # wrap onto more lines when the window is narrow (FlowLayout) instead of setting its
+        # minimum width.
+        controls, h = flow_box(align_right=not self.is_custom)
 
         sk = skins.current()
         index = core.all_boxes(controller.state).index(box) if box in core.all_boxes(controller.state) else 0
@@ -65,18 +167,17 @@ class BoxHeader(QWidget):
             self.as_mic.toggled.connect(lambda on: self._set_conduit("as_microphone", on))
             h.addWidget(self.as_speaker)
             h.addWidget(self.as_mic)
-            h.addStretch(1)
         else:
             self.name = QLabel(sk.box_title(core.box_label(controller.state, box), index))
             if sk.title_font is not None:
                 self.name.setFont(sk.title_font)
             else:
                 self.name.setStyleSheet("QLabel { font-weight: bold; font-size: 14px; }")
-            h.addWidget(self.name)
-            h.addStretch(1)
+            row1.addWidget(self.name, 0, Qt.AlignTop)
+            row1.addWidget(controls, 1)
 
         self.state_label = dlg.dim_label("", wrap=False)
-        row1.addWidget(self.state_label)
+        (row1 if self.is_custom else h).addWidget(self.state_label)
 
         self.ns = kit.CustomButton(dlg.noise_suppression_button_text("none"))
         self.ns.clicked.connect(self._ns_menu)
@@ -88,34 +189,49 @@ class BoxHeader(QWidget):
         self.eq.clicked.connect(self._open_eq)
         h.addWidget(self.eq)
 
+        # the Loudness Limit (output devices: not the mic), in both the graph and the list editor
+        self.limit = kit.CustomButton("Limit")
+        self.limit.setToolTip("Loudness Limit: hold loud sounds down so nothing plays above a level you pick\n"
+                              "(estimated dB, from each output's volume and calibration)")
+        self.limit.clicked.connect(self._limit_menu)
+        self.limit.setVisible(core.limiter_supported(box))
+        h.addWidget(self.limit)
+
         self.sb = kit.CustomCheckBox("Soundboard")
         self.sb.setToolTip("Mix the soundboard's sounds into this device (Soundboard button / "
                            "conduit --soundboard=… --sound=…)")
         self.sb.toggled.connect(lambda on: self._set_conduit("soundboard", on))
         h.addWidget(self.sb)
 
-        h.addWidget(QLabel("Vol"))
+        volbox = QWidget()                     # "Vol" + its field wrap together
+        vl = QHBoxLayout(volbox)
+        vl.setContentsMargins(0, 0, 0, 0)
+        vl.setSpacing(6)
+        vl.addWidget(QLabel("Vol"))
         self.vol = kit.CustomLineEdit("1.0")
         self.vol.setFixedWidth(56)
         self.vol.setToolTip("Master volume multiplier -- 1.0 leaves it alone, no upper limit "
                             "(also: conduit --micVolume / --speakerVolume)")
         self.vol.editingFinished.connect(self._set_volume)
-        h.addWidget(self.vol)
+        vl.addWidget(self.vol)
+        h.addWidget(volbox)
         self.mute = kit.CustomCheckBox("Mute")
         self.mute.setToolTip("Also: conduit --togglemute=<speaker|mic|conduit name>")
         self.mute.toggled.connect(self._set_mute)
         h.addWidget(self.mute)
 
         if self.is_custom:
+            outer.addWidget(controls)
+        if self.is_custom:
             rm = kit.CustomButton("✕")
             rm.setToolTip("Remove this Custom Conduit")
             rm.clicked.connect(self._remove)
-            row1.addWidget(rm)
+            row1.addWidget(rm, 0, Qt.AlignTop)
         if fullscreen:
             self.fs = kit.CustomButton("⛶")
             self.fs.setToolTip("Fullscreen this box (Esc restores)")
             self.fs.clicked.connect(self.fullscreen_clicked.emit)
-            row1.addWidget(self.fs)
+            row1.addWidget(self.fs, 0, Qt.AlignTop)
         self.sync()
 
     # ---- model access
@@ -145,9 +261,17 @@ class BoxHeader(QWidget):
                            else "Only while this box acts as a microphone (As Microphone)")
         self.ns.setText(dlg.noise_suppression_button_text(core.ns_method(self.c.state, self.box)))
         self.eq.setText("EQ ●" if core.eq_enabled(self.c.state, self.box) else "EQ")
+        lim = core.limiter_settings(self.c.state, self.box)
+        self.limit.setText(f"Limit {lim['db']:g} dB ●" if lim["enabled"] else "Limit")
         self.state_label.setText("" if core.box_enabled(self.c.state, self.box) else "disabled")
         for w in (self.vol, self.mute, self.ns, self.sb) + ((self.as_speaker, self.as_mic) if self.is_custom else ()):
             w.blockSignals(False)
+
+    def _limit_menu(self):
+        menu = kit.themed_menu("Loudness Limit", self)
+        sub = dlg.add_limiter_menu(menu, self.window(), self.c, self.box)
+        if sub is not None:
+            sub.exec(self.limit.mapToGlobal(QPoint(0, self.limit.height())))
 
     def _open_eq(self):
         import conduit_eqview

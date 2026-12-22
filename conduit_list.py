@@ -14,7 +14,8 @@ else -- links, events -- still uses it).
 from __future__ import annotations
 
 from PySide6.QtCore import QPoint, Qt, QTimer
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QScrollArea, QSizePolicy, QVBoxLayout,
+                               QWidget)
 
 import qt_ui_kit as kit
 
@@ -204,6 +205,10 @@ class Section(QWidget):
         head.addWidget(t)
         self.combo = kit.CustomComboBox()
         self.combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        # don't size to the longest device name (that set the window's minimum width); the
+        # popup still shows full names
+        self.combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.combo.setMinimumContentsLength(10)
         self.combo.activated.connect(self._add)
         head.addWidget(self.combo, 1)
         v.addLayout(head)
@@ -346,9 +351,11 @@ class ListEditor(QWidget):
         lab = QLabel("Custom Conduits")
         lab.setStyleSheet("QLabel { font-weight: bold; }")
         head.addWidget(lab)
-        head.addWidget(dlg.dim_label("your own virtual patch points -- route anything in, then out to anything",
-                                     wrap=False))
-        head.addStretch(1)
+        hint = dlg.dim_label("your own virtual patch points -- route anything in, then out to anything",
+                             wrap=False)
+        hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)     # clips when narrow
+        hint.setMinimumWidth(0)
+        head.addWidget(hint, 1)
         add = kit.CustomButton("+ Custom Conduit")
         add.clicked.connect(lambda: (core.add_conduit(self.c.state), self.c.commit()))
         head.addWidget(add)

@@ -126,7 +126,7 @@ def handle_cli_args(argv) -> bool:
 
 from PySide6.QtCore import Qt, QTimer  # noqa: E402
 from PySide6.QtGui import QIcon  # noqa: E402
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QHBoxLayout, QLabel, QMainWindow,  # noqa: E402
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QHBoxLayout, QLabel, QMainWindow, QSizePolicy,  # noqa: E402
                                QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
 
 import qt_ui_kit as kit  # noqa: E402
@@ -177,8 +177,9 @@ class ConduitWindow(QMainWindow):
         self.mode_group.idClicked.connect(self._set_mode)
         top.addSpacing(16)
         self.dirty_label = QLabel("")
-        top.addWidget(self.dirty_label)
-        top.addStretch(1)
+        self.dirty_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)    # clips when narrow
+        self.dirty_label.setMinimumWidth(0)
+        top.addWidget(self.dirty_label, 1)
         self.revert_btn = kit.CustomButton("Discard")
         self.revert_btn.setToolTip("Throw away the pending edits and reload the saved config")
         self.revert_btn.clicked.connect(self.c.revert)
@@ -195,46 +196,51 @@ class ConduitWindow(QMainWindow):
         top.addWidget(self.theme_btn)
         v.addLayout(top)
 
-        # -- toolbar
+        # -- toolbar: two groups that wrap onto more lines when the window is narrow, so they
+        # don't set its minimum width
+        from conduit_header import flow_box
         bar = QHBoxLayout()
         bar.setSpacing(10)
+        left_box, left = flow_box(spacing=10)
+        right_box, right = flow_box(align_right=True, spacing=10)
         refresh = kit.CustomButton("Refresh devices")
         refresh.setToolTip("F5")
         refresh.clicked.connect(self.c.refresh)
-        bar.addWidget(refresh)
+        left.addWidget(refresh)
         self.auto_refresh = kit.CustomCheckBox("Auto Refresh Devices")
         self.auto_refresh.setToolTip("Re-check PipeWire every 1.5 s (keeps link colours and activity live)")
         self.auto_refresh.setChecked(bool(self.layout_.ui("auto_refresh")))
         self.auto_refresh.toggled.connect(self.c.set_auto_refresh)
-        bar.addWidget(self.auto_refresh)
+        left.addWidget(self.auto_refresh)
         self.unmanaged = kit.CustomCheckBox("Show Unmanaged Links")
         self.unmanaged.setToolTip("Also draw (dashed) links Conduit didn't make -- e.g. WirePlumber's own -- "
                                   "touching anything on the canvas. Right-click one to add or block it.")
         self.unmanaged.setChecked(bool(self.layout_.ui("show_unmanaged")))
-        bar.addWidget(self.unmanaged)
+        left.addWidget(self.unmanaged)
         self.poll_btn = kit.CustomButton("")
         self.poll_btn.setToolTip("Polling rate: how quickly the daemon notices new apps and devices")
         self.poll_btn.clicked.connect(self._poll_menu)
-        bar.addWidget(self.poll_btn)
+        left.addWidget(self.poll_btn)
         self.c.state_changed.connect(self._sync_poll)
         self._sync_poll()
         self.sb_btn = kit.CustomButton("Soundboard")
         self.sb_btn.setToolTip("Sound pads you can play into the mic, the speaker or a Custom Conduit "
                                "(also: conduit --soundboard=mic --sound=NAME)")
         self.sb_btn.clicked.connect(self._open_soundboard)
-        bar.addWidget(self.sb_btn)
+        left.addWidget(self.sb_btn)
         self.add_strip = kit.CustomButton("+ Device")
         self.add_strip.setToolTip("Add a device or app as a channel strip")
-        bar.addWidget(self.add_strip)
-        bar.addStretch(1)
+        left.addWidget(self.add_strip)
         self.auto_apply = kit.CustomCheckBox("Auto-apply")
         self.auto_apply.setToolTip("On: every edit is saved and applied immediately. Off: edits wait for Save.")
         self.auto_apply.setChecked(self.c.auto_apply)
         self.auto_apply.toggled.connect(self._auto_apply_toggled)
-        bar.addWidget(self.auto_apply)
+        right.addWidget(self.auto_apply)
         tray = kit.CustomButton("Close to Tray")
         tray.clicked.connect(self.close_to_tray)
-        bar.addWidget(tray)
+        right.addWidget(tray)
+        bar.addWidget(left_box, 3)
+        bar.addWidget(right_box, 1)
         v.addLayout(bar)
 
         # -- editors
