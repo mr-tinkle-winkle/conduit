@@ -109,12 +109,15 @@ EQ_NODE_PREFIX = conduit_eq.NODE_PREFIX          # conduit_eq_
 SPECTRUM_NODE_PREFIX = "conduit_spectrum"        # the GUI's analyser capture streams
 LISTEN_NODE_PREFIX = "conduit_listen_"           # the GUI's "Listen to this device" loopbacks
 METER_NODE_PREFIX = "conduit_meter_"             # the GUI's level meters
+HEARING_NODE_PREFIX = "conduit_hearing_"         # conduit-hearing's headphone level taps
+LIMITER_NODE_PREFIX = "conduit_limit_"           # the loudness limiter's filter-chain
 SOUNDBOARD_NODE_PREFIX = "conduit_soundboard_"   # one mixing sink per device with a soundboard
 SOUNDBOARD_PLAY_PREFIX = "conduit_sbplay_"       # the pw-play streams that play sounds into it
 # nodes the graph never shows as devices (and whose links aren't "unmanaged links")
-GUI_PREFIXES = (SPECTRUM_NODE_PREFIX, LISTEN_NODE_PREFIX, METER_NODE_PREFIX,
+GUI_PREFIXES = (SPECTRUM_NODE_PREFIX, LISTEN_NODE_PREFIX, METER_NODE_PREFIX, HEARING_NODE_PREFIX,
                 SOUNDBOARD_NODE_PREFIX, SOUNDBOARD_PLAY_PREFIX)
-OUR_PREFIXES = (CUSTOM_NODE_PREFIX, GAIN_NODE_PREFIX, NS_NODE_PREFIX, EQ_NODE_PREFIX) + GUI_PREFIXES
+OUR_PREFIXES = (CUSTOM_NODE_PREFIX, GAIN_NODE_PREFIX, NS_NODE_PREFIX, EQ_NODE_PREFIX,
+                LIMITER_NODE_PREFIX) + GUI_PREFIXES
 OUR_FIXED_NAMES = {VIRTUAL_SPEAKER, VIRTUAL_MIC}
 
 HUB_SPEAKER = "hub:speaker"
@@ -204,7 +207,7 @@ def default_state() -> dict:
     return {
         "version": SCHEMA_VERSION,
         "speaker": {"enabled": True, "volume": 1.0, "muted": False, "eq": conduit_eq.default_eq(),
-                    "soundboard": False, "soundboard_volume": 1.0},
+                    "soundboard": False, "soundboard_volume": 1.0, "limiter": norm_limiter(None)},
         "mic": {"enabled": True, "volume": 1.0, "muted": False, "noise_suppression": "none",
                 "eq": conduit_eq.default_eq(), "soundboard": False, "soundboard_volume": 1.0},
         "custom": {"next_id": 1, "conduits": []},
@@ -566,6 +569,7 @@ def migrate_v1(data: dict) -> dict:
             "mic_noise_suppression": method if method in NOISE_SUPPRESSION_METHODS else "none",
             "volume": _valid_float(c.get("volume")), "muted": bool(c.get("muted", False)),
             "eq": conduit_eq.default_eq(), "soundboard": False, "soundboard_volume": 1.0,
+            "limiter": norm_limiter(None),
         })
         box = f"custom.{cid}"
         hub_lists(box, hub_custom(cid), hub_custom(cid), _migrate_v1_items(c.get("inputs")),
@@ -592,6 +596,8 @@ def normalize(data) -> dict:
         st[hub]["eq"] = conduit_eq.norm_eq(src.get("eq"))
         st[hub]["soundboard"] = bool(src.get("soundboard", False))
         st[hub]["soundboard_volume"] = soundboard_volume_value(src.get("soundboard_volume"))
+    st["speaker"]["limiter"] = norm_limiter(st["speaker"].get("limiter"))
+    st["mic"].pop("limiter", None)
     if st["mic"].get("noise_suppression") not in NOISE_SUPPRESSION_METHODS:
         st["mic"]["noise_suppression"] = "none"
 
@@ -612,6 +618,7 @@ def normalize(data) -> dict:
             "eq": conduit_eq.norm_eq(c.get("eq")),
             "soundboard": bool(c.get("soundboard", False)),
             "soundboard_volume": soundboard_volume_value(c.get("soundboard_volume")),
+            "limiter": norm_limiter(c.get("limiter")),
             **({"ns_strength": c["ns_strength"]} if isinstance(c.get("ns_strength"), (int, float)) else {}),
             **{ns_model_key(m): c[ns_model_key(m)] for m in NS_MODELS if isinstance(c.get(ns_model_key(m)), str)}})
     nid = custom.get("next_id")
@@ -865,7 +872,8 @@ def add_conduit(state: dict, name: str | None = None) -> dict:
     state["custom"]["next_id"] += 1
     c = {"id": cid, "name": name or f"Custom Conduit {cid}", "enabled": True, "as_speaker": True,
          "as_microphone": False, "mic_noise_suppression": "none", "volume": 1.0, "muted": False,
-         "eq": conduit_eq.default_eq(), "soundboard": False, "soundboard_volume": 1.0}
+         "eq": conduit_eq.default_eq(), "soundboard": False, "soundboard_volume": 1.0,
+         "limiter": norm_limiter(None)}
     state["custom"]["conduits"].append(c)
     return c
 
@@ -1204,6 +1212,61 @@ def cell_all_nodes(state: dict, cell_id: str, snap: Snapshot) -> list:
     return out
 
 
+# --- loudness limiter --------------------------------------------------------------------------
+# A lookahead peak limiter after a hub's equaliser (output devices only: the Virtual Speaker and
+# custom conduits), so what plays never goes above a ceiling in *estimated* dB SPL; the daemon
+# turns that into a level in dBFS from each output's volume and its calibration (the Headphone
+# Level widget's, conduit_hearing.py) and follows the volume live.
+LIMITER_MIN_DB, LIMITER_MAX_DB, LIMITER_DEFAULT_DB = 60.0, 110.0, 85.0
+LIMITER_PRESETS = (75.0, 80.0, 85.0, 90.0, 95.0, 100.0)
+
+
+def norm_limiter(v) -> dict:
+    v = v if isinstance(v, dict) else {}
+    db = v.get("db")
+    db = float(db) if isinstance(db, (int, float)) and not isinstance(db, bool) else LIMITER_DEFAULT_DB
+    return {"enabled": bool(v.get("enabled", False)), "db": max(LIMITER_MIN_DB, min(LIMITER_MAX_DB, db))}
+
+
+def limiter_supported(box: str) -> bool:
+    return box != "mic"
+
+
+def limiter_settings(state: dict, box: str) -> dict:
+    if not limiter_supported(box):
+        return norm_limiter(None)
+    return norm_limiter((hub_config(state, box) or {}).get("limiter"))
+
+
+def limiter_on(state: dict, box: str) -> bool:
+    return limiter_settings(state, box)["enabled"] and bool(hub_config(state, box))
+
+
+def set_limiter(state: dict, box: str, enabled=None, db=None) -> None:
+    hub = hub_config(state, box)
+    if not hub or not limiter_supported(box):
+        return
+    lim = norm_limiter(hub.get("limiter"))
+    if enabled is not None:
+        lim["enabled"] = bool(enabled)
+    if db is not None:
+        lim["db"] = norm_limiter({"db": float(db)})["db"]
+    hub["limiter"] = lim
+
+
+def limiter_names(box: str):
+    safe = box.replace(".", "_")
+    return f"{LIMITER_NODE_PREFIX}{safe}_in", f"{LIMITER_NODE_PREFIX}{safe}_out"
+
+
+def limiter_nodes(state: dict, box: str, snap: Snapshot):
+    """(in node, out node) of a box's running limiter, or (None, None)."""
+    if not limiter_on(state, box):
+        return None, None
+    a, b = limiter_names(box)
+    return snap.by_name.get(a), snap.by_name.get(b)
+
+
 def hub_base_node(state: dict, box: str, snap: Snapshot):
     """The virtual device itself: conduit_virtual_speaker / _mic / conduit_custom_<id>."""
     if box == "speaker":
@@ -1225,7 +1288,11 @@ def eq_nodes(state: dict, box: str, snap: Snapshot):
 
 
 def hub_out_node(state: dict, box: str, snap: Snapshot):
-    """Where a hub's audio comes out: its equaliser's output when one is running."""
+    """Where a hub's audio comes out: its loudness limiter's output, else its equaliser's,
+    when they're running."""
+    lin, lout = limiter_nodes(state, box, snap)
+    if lin is not None and lout is not None:
+        return lout
     _ein, eout = eq_nodes(state, box, snap)
     return eout if eout is not None else hub_base_node(state, box, snap)
 
@@ -1384,6 +1451,11 @@ def compute_plan(state: dict, snap: Snapshot) -> Plan:
         if ein is not None:
             add_internal(base, ein)
             out = eout
+        if box != "mic":
+            lin, lout = limiter_nodes(state, box, snap)
+            if lin is not None and lout is not None:
+                add_internal(out, lin)
+                out = lout
         if box == "mic":
             plan.mic_default = out
         ns_out = None
@@ -1478,7 +1550,15 @@ def _soundboard_links(state: dict, snap: Snapshot, plan: Plan):
         if sb is None or not sb.output_ports:
             continue
         sb_ports = {ch: pid for pid, ch in sb.output_ports}
-        for out in device_outputs(state, box, snap):
+        outs = device_outputs(state, box, snap)
+        lin, lout = limiter_nodes(state, box, snap)
+        if lin is not None and lout is not None:
+            # a limited device: sounds go *into* the limiter, so they can't get past its ceiling
+            for pair in pair_ports(sb.output_ports, lin.input_ports):
+                plan.desired.add(pair)
+            plan.managed_pairs.add((sb.id, lin.id))
+            outs = [n for n in outs if n.id != lout.id]
+        for out in outs:
             for o, i in live:
                 if pt.get(o) != out.id:
                     continue

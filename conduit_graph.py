@@ -1567,6 +1567,8 @@ class GraphEditor(QWidget):
                            lambda: QTimer.singleShot(0, lambda: self._open_eq(it.box)))
             self._listen_action(menu, it.cell_id)
             self._lock_volume_action(menu, it.cell_id)
+            if not it.is_ns and not it.cell_id.endswith(".mic"):
+                dlg.add_limiter_menu(menu, self, self.c, it.box)
             if not it.is_ns:
                 sb = menu.addAction("Soundboard")
                 sb.setCheckable(True)

@@ -572,6 +572,52 @@ that read from the Virtual Mic over to the processor (and back when you
 turn it off), and the processor's output becomes the default input
 device -- so it doesn't matter which way an app reaches the mic.
 
+## Headphone Level and Loudness Limit
+
+Conduit's version of iOS's hearing features: a **Headphone Level** Plasma widget and a
+**Loudness Limit** that keeps what you hear under a level you choose.
+
+**The widget** (right-click the panel > Add Widgets > *Headphone Level*, or it shows up in
+the system tray's Hardware section while headphones are connected). The panel icon has a live
+level pill; the popup shows:
+
+- the live level in dB with **OK** / **Loud** (above 80 dB), on a tall meter with the 80 dB mark
+- **Last 7 Days**: the average while listening, listening time, a bar per day, and how much of
+  the weekly allowance you've used (WHO / ITU-T H.870: 80 dB(A) for 40 hours a week; every
+  +3 dB halves the time). Past 100% you get a notification, once a day
+- **Reduce Loud Audio**: Conduit's Loudness Limit on/off and its level (below)
+- **Devices and Calibration**: which outputs count as headphones and how loud each one is
+
+**How it's measured.** `conduit-hearing` (a user service, `services.conduit.hearing.enable`,
+on by default) taps each headphone output passively -- Bluetooth, headsets, the analog jack
+when its *Headphones* port is in use, or anything you mark -- and A-weights the audio like a
+dB(A) meter, per ear. **The dB values are estimates**: iOS knows exactly how loud AirPods get;
+Linux only knows the digital level and the volume, so each device has a **calibration** -- how
+loud it plays a full-scale tone at 100% volume (100 dB by default; most headphones are
+95-110 dB, see the "max SPL" or sensitivity spec). With nothing playing it does no work.
+History is kept per hour for 8 days in `~/.local/state/conduit/hearing-history.json`.
+
+```
+conduit-hearing status                      # what the widget shows, as JSON
+conduit-hearing set calibration <sink> 106  # node name, e.g. bluez_output.XX_XX.1
+conduit-hearing set kind <sink> headphones  # auto | headphones | speakers
+conduit-hearing set notify off
+```
+
+**Loudness Limit** (right-click the Virtual Speaker or a custom conduit > *Loudness Limit*,
+or the widget's *Reduce Loud Audio*): a lookahead peak limiter (swh-plugins' Fast Lookahead
+Limiter, 5 ms) spliced in after the device's equaliser, so **sudden loud sounds are caught
+before they play**, not turned down after. You set the ceiling in the same estimated dB as
+the widget (presets 75-100, or Custom); the daemon works out the matching digital level from
+each output's volume and calibration and **follows the volume live** -- turn your headphones
+up and the limit holds. Quieter audio passes untouched. Notes:
+
+- it covers what plays through the Virtual Speaker (or that custom conduit); an app routed
+  straight to a hardware output bypasses it
+- soundboard sounds go *into* the limiter, so they can't get past it either
+- it's a ceiling on peaks, so the measured average sits a little under it
+- with no calibration set it assumes 100 dB; set yours for the number to mean much
+
 ## Troubleshooting
 
 Check the daemon's logs:
@@ -738,6 +784,8 @@ conduit_eqview.py      the equaliser window, spectrum analyser and smoothing
 conduit_listen.py      "Listen to this Device" (pw-loopback to the real speakers)
 conduit_meter.py       real levels for the themes' meters (passive pw-record taps)
 conduit_dpdfnet.py     DPDFNet noise suppression helper (pw-record -> ONNX model -> pw-play)
+conduit_hearing.py     headphone level / exposure service + CLI (the Plasma widget's backend)
+plasmoid/              the "Headphone Level" Plasma 6 widget (QML)
 conduit_nstune.py      "Tune Strength While Listening…"
 conduit_soundboard.py  the soundboard library, packs, playback and its command line
 conduit_soundboard_view.py  the Soundboard window
@@ -762,6 +810,7 @@ QT_QPA_PLATFORM=offscreen python3 tests/test_gui.py                 # real mouse
 QT_QPA_PLATFORM=offscreen python3 tests/test_menus.py               # every context-menu action
 QT_QPA_PLATFORM=offscreen python3 tests/test_themes.py              # all themes, the EQ window, the desk
 QT_QPA_PLATFORM=offscreen python3 tests/test_soundboard.py          # soundboard, the NS tuner / model menus
+python3 tests/test_hearing.py                                       # headphone level math, devices, exposure (needs numpy)
 python3 tests/test_dpdfnet.py                                       # DPDFNet's audio path (needs numpy, onnx, onnxruntime)
 QT_QPA_PLATFORM=offscreen python3 tests/render_screens.py /tmp/shots  # screenshots
 ```

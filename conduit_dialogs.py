@@ -223,6 +223,46 @@ def _custom_strength(parent, current, on_strength, name="DeepFilterNet"):
     on_strength(max(core.DEEPFILTER_STRENGTH_MIN, min(core.DEEPFILTER_STRENGTH_MAX, v)))
 
 
+def add_limiter_menu(menu, parent, controller, box):
+    """'Loudness Limit' submenu for an output device: on/off + the ceiling (estimated dB SPL)."""
+    if not core.limiter_supported(box):
+        return None
+    lim = core.limiter_settings(controller.state, box)
+
+    def commit(**kw):
+        core.set_limiter(controller.state, box, **kw)
+        QTimer.singleShot(0, controller.commit)
+    sub = menu.addMenu(f"Loudness Limit: {(format(lim['db'], 'g') + ' dB') if lim['enabled'] else 'Off'}")
+    sub.setToolTip("Holds loud sounds down so what you hear never goes above this level.\n"
+                   "The level is estimated from each output's volume and calibration\n"
+                   "(set calibration in the Headphone Level widget).")
+    on = sub.addAction("Limit Loud Sounds")
+    on.setCheckable(True)
+    on.setChecked(lim["enabled"])
+    on.triggered.connect(lambda v: commit(enabled=bool(v)))
+    sub.addSeparator()
+    for db in core.LIMITER_PRESETS:
+        a = sub.addAction(f"{db:g} dB" + ("  (WHO safe level)" if db == 80 else ""))
+        a.setCheckable(True)
+        a.setChecked(lim["enabled"] and abs(lim["db"] - db) < 1e-6)
+        a.triggered.connect(lambda _=False, d=db: commit(enabled=True, db=d))
+    sub.addAction("Custom…", lambda: QTimer.singleShot(0, lambda: _custom_limit(parent, lim["db"], commit)))
+    return sub
+
+
+def _custom_limit(parent, current, commit):
+    txt = kit.ask_text(parent, "Loudness Limit",
+                       f"Never louder than (estimated dB SPL, {core.LIMITER_MIN_DB:g}-{core.LIMITER_MAX_DB:g})",
+                       f"{current:g}", "Set")
+    if not txt:
+        return
+    try:
+        v = float(txt.replace("dB", "").strip())
+    except ValueError:
+        return
+    commit(enabled=True, db=v)
+
+
 def noise_suppression_button_text(method: str) -> str:
     return {"rnnoise": "NS: RNNoise", "deepfilter": "NS: DeepFilterNet", "dpdfnet": "NS: DPDFNet",
             "webrtc": "NS: WebRTC"}.get(

@@ -62,6 +62,9 @@ let
   });
   deepfilterFullLadspaPath = "${deepfilterFull}/lib/ladspa/libdeep_filter_ladspa.so";
   dfCfg = cfg.noiseSuppression.deepFilterNet;
+  # The loudness limiter: swh-plugins' Fast Lookahead Limiter (5 ms lookahead), always
+  # available -- it's only started for a device whose Loudness Limit is turned on.
+  limiterLadspaPath = "${pkgs.ladspaPlugins}/lib/ladspa/fast_lookahead_limiter_1913.so";
   # DPDFNet: no plugin exists, conduit_dpdfnet.py runs its ONNX model between pw-record and
   # pw-play, in this Python. The model (a few MB) is downloaded once at first use.
   dpCfg = cfg.noiseSuppression.dpdfnet;
@@ -79,6 +82,20 @@ in
         Username the per-user systemd service runs for -- i.e. whose
         PipeWire session Conduit manages. Should be the user who logs
         into the graphical session.
+      '';
+    };
+
+    hearing.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        The "Headphone Level" Plasma widget (Add Widgets > Headphone Level, or the system
+        tray) and conduit-hearing, the user service that measures what reaches your
+        headphones: a live estimated dB level, OK / Loud, the 7-day average and the share of
+        the weekly allowance (80 dB(A) for 40 h), like iOS's hearing features. It taps each
+        headphone output passively, so with nothing playing it does nothing. Its "Reduce Loud
+        Audio" switch is Conduit's loudness limiter (also in the app: right-click the Virtual
+        Speaker > Loudness Limit), which works with or without this.
       '';
     };
 
@@ -215,6 +232,9 @@ in
     # state.json / layout.json in ~/.config/conduit are untouched by rebuilds.
     environment.etc."conduit".source = "${conduitPkg}/share/conduit";
 
+    # Plasma finds widgets in share/plasma/plasmoids on XDG_DATA_DIRS
+    environment.pathsToLink = lib.mkIf cfg.hearing.enable [ "/share/plasma" ];
+
     environment.systemPackages = [
       conduitPkg
       conduitDesktopItem
@@ -249,6 +269,7 @@ in
         Environment = [
           "PYTHONUNBUFFERED=1"
           "PYTHONDONTWRITEBYTECODE=1"
+          "CONDUIT_LIMITER_LADSPA_PATH=${limiterLadspaPath}"
         ] ++ lib.optionals cfg.noiseSuppression.enable [
           "CONDUIT_RNNOISE_LADSPA_PATH=${rnnoiseLadspaPath}"
           "CONDUIT_DEEPFILTER_LADSPA_PATH=${deepfilterLadspaPath}"
@@ -259,6 +280,23 @@ in
           "CONDUIT_DPDFNET_PYTHON=${dpdfnetPython}/bin/python3"
           "CONDUIT_DPDFNET_MODEL=${dpCfg.model}"
         ];
+      };
+    };
+
+    # Headphone Level: measures what reaches your headphones for the Plasma widget (see
+    # conduit_hearing.py). Its pw-record taps die with it (PR_SET_PDEATHSIG + control-group).
+    systemd.user.services.conduit-hearing = lib.mkIf cfg.hearing.enable {
+      description = "Conduit headphone level and exposure";
+      wantedBy = [ "default.target" ];
+      after = [ "pipewire.service" ];
+      path = [ pkgs.pipewire pkgs.wireplumber pkgs.libnotify ];
+      serviceConfig = {
+        ExecStart = "${conduitPkg}/bin/conduit-hearing run";
+        Restart = "on-failure";
+        RestartSec = 3;
+        KillMode = "control-group";
+        Nice = 5;
+        Environment = [ "PYTHONUNBUFFERED=1" "PYTHONDONTWRITEBYTECODE=1" ];
       };
     };
   };

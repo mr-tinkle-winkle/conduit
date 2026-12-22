@@ -62,6 +62,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import conduit_core as core  # noqa: E402
 import conduit_eq  # noqa: E402
+import conduit_hearing  # noqa: E402
 
 SLOW_INTERVAL = 2.0             # how often values PipeWire doesn't report back are re-pinned ...
 SLOW_INTERVAL_IDLE = 20.0       # ... once the graph has been quiet for QUIET_AFTER seconds
@@ -85,6 +86,8 @@ _DEEPFILTER_DEFAULT_MODEL = os.environ.get("CONDUIT_DEEPFILTER_MODEL", "low-late
 _DPDFNET_PYTHON = os.environ.get("CONDUIT_DPDFNET_PYTHON")
 _DPDFNET_DEFAULT_MODEL = os.environ.get("CONDUIT_DPDFNET_MODEL", "dpdfnet2")
 _DPDFNET_SCRIPT = Path(__file__).resolve().parent / "conduit_dpdfnet.py"
+# the loudness limiter: swh-plugins' Fast Lookahead Limiter (nixpkgs' ladspaPlugins)
+_LIMITER_LADSPA_PATH = os.environ.get("CONDUIT_LIMITER_LADSPA_PATH")
 _HELPER_CONFIG_DIR = Path(tempfile.gettempdir()) / "conduit-helpers"
 MASTER_CACHE_FILE_NAME = ".master_cache.json"
 VOLUME_MEMORY_FILE_NAME = ".volume_memory.json"
@@ -282,7 +285,7 @@ def capabilities() -> dict:
             "deepfilter_model": core.ns_default_model("deepfilter", {"deepfilter_model": _DEEPFILTER_DEFAULT_MODEL}),
             "dpdfnet": bool(_DPDFNET_PYTHON),
             "dpdfnet_model": core.ns_default_model("dpdfnet", {"dpdfnet_model": _DPDFNET_DEFAULT_MODEL}),
-            "webrtc": True}
+            "webrtc": True, "limiter": bool(_LIMITER_LADSPA_PATH)}
 
 
 def write_capabilities() -> None:
@@ -343,6 +346,151 @@ def _dpdfnet_command(in_name, out_name, description, model, strength=100.0):
             "--model", model, "--strength", f"{float(strength):.2f}"]
 
 
+LIMITER_PLUGIN_LIMIT_MIN = -20.0     # the plugin's "Limit (dB)" goes from -20 to 0
+LIMITER_GAIN_MAX_DB = 20.0           # a builtin mixer's gain tops out at 10x; the plugin's input gain at +20 dB
+LIMITER_CEILING_MIN = -60.0
+
+
+def limiter_controls(ceiling_dbfs: float) -> dict:
+    """The filter-chain controls that put the output's peaks at `ceiling_dbfs` while leaving
+    everything quieter untouched:  pre mixer (Gp) -> limiter (input gain Gi, limit Lm) -> post
+    mixer (Go), with Gp + Gi + Go = 0 and the ceiling = Lm + Go.  Down to -20 dBFS that's just the
+    plugin's own Limit; below it the signal is lifted into the limiter and dropped after."""
+    c = max(LIMITER_CEILING_MIN, min(0.0, float(ceiling_dbfs)))
+    if c >= LIMITER_PLUGIN_LIMIT_MIN:
+        lm, go = c, 0.0
+    else:
+        lm, go = LIMITER_PLUGIN_LIMIT_MIN, c - LIMITER_PLUGIN_LIMIT_MIN
+    lift = -go
+    gp = min(LIMITER_GAIN_MAX_DB, lift)
+    gi = lift - gp
+    g = lambda db: 10.0 ** (db / 20.0)      # noqa: E731
+    return {"pre_l:Gain 1": g(gp), "pre_r:Gain 1": g(gp), "lim:Input gain (dB)": gi, "lim:Limit (dB)": lm,
+            "post_l:Gain 1": g(go), "post_r:Gain 1": g(go)}
+
+
+def _limiter_config(in_name, out_name, description, ceiling_dbfs=0.0):
+    description = sanitize_description(description)
+    ctl = limiter_controls(ceiling_dbfs)
+    mixer = lambda n: (f'{{ type = builtin name = {n} label = mixer '         # noqa: E731
+                       f'control = {{ "Gain 1" = {ctl[n + ":Gain 1"]:.6f} }} }}')
+    return f"""
+context.modules = [
+{_PREREQ_MODULES}    {{ name = libpipewire-module-filter-chain
+        args = {{
+            node.description = "Conduit Loudness Limit - {description}"
+            filter.graph = {{
+                nodes = [
+                    {mixer("pre_l")}
+                    {mixer("pre_r")}
+                    {{
+                        type = ladspa
+                        name = lim
+                        plugin = "{_LIMITER_LADSPA_PATH}"
+                        label = fastLookaheadLimiter
+                        control = {{ "Input gain (dB)" = {ctl["lim:Input gain (dB)"]:.3f} "Limit (dB)" = {ctl["lim:Limit (dB)"]:.3f} "Release time (s)" = 0.25 }}
+                    }}
+                    {mixer("post_l")}
+                    {mixer("post_r")}
+                ]
+                links = [
+                    {{ output = "pre_l:Out" input = "lim:Input 1" }}
+                    {{ output = "pre_r:Out" input = "lim:Input 2" }}
+                    {{ output = "lim:Output 1" input = "post_l:In 1" }}
+                    {{ output = "lim:Output 2" input = "post_r:In 1" }}
+                ]
+                inputs = [ "pre_l:In 1" "pre_r:In 1" ]
+                outputs = [ "post_l:Out" "post_r:Out" ]
+            }}
+            capture.props = {{
+                node.name = "{in_name}"
+                media.class = Audio/Sink
+                audio.position = [ FL FR ]
+            }}
+            playback.props = {{
+                node.name = "{out_name}"
+                media.class = Audio/Source
+                audio.position = [ FL FR ]
+            }}
+        }}
+    }}
+]
+"""
+
+
+_hearing_cache = {"mtime": object(), "settings": None}
+
+
+def hearing_settings():
+    """conduit_hearing's settings (per-output calibration), re-read only when the file changes."""
+    try:
+        m = conduit_hearing.settings_path().stat().st_mtime
+    except OSError:
+        m = None
+    if m != _hearing_cache["mtime"]:
+        _hearing_cache.update(mtime=m, settings=conduit_hearing.load_settings())
+    return _hearing_cache["settings"]
+
+
+def limiter_ceiling(state, box, snap, settings=None):
+    """The peak level (dBFS) a box's limiter holds its output to: for every output it plays
+    into, the level that comes out of that device at the ceiling's estimated dB SPL (its
+    volume and calibration); the quietest of those wins.  Before it's linked to any (just
+    started) every real output counts, so it never starts unlimited."""
+    settings = settings or hearing_settings()
+    target = core.limiter_settings(state, box)["db"]
+    pt = snap.port_owner
+    lin, lout = core.limiter_nodes(state, box, snap)
+    _ein, eout = core.eq_nodes(state, box, snap)
+    best = None
+    # real outputs (what reaches ears) -- not other apps' virtual sinks
+    hardware = [n for n in snap.nodes.values() if not n.is_ours and n.media_class.startswith("Audio/Sink")
+                and n.name.startswith(("alsa_output", "bluez_output", "bluez5", "api.alsa", "v4l2_output"))]
+    candidates = []
+    for src in (lout, eout, core.hub_base_node(state, box, snap)):
+        if src is None:
+            continue
+        outs = {p for p, _ch in src.output_ports}
+        fed = {pt.get(i) for o, i in snap.links if o in outs}
+        candidates = [n for n in hardware if n.id in fed]
+        if candidates:
+            break
+    # not linked to an output yet (just started): assume the strictest one, never none
+    for n in candidates or hardware:
+        if n.mute:
+            continue
+        vol = (n.volume if n.volume is not None else 1.0) ** 3
+        c = conduit_hearing.limiter_ceiling_dbfs(target, conduit_hearing.calibration(settings, n.name), vol)
+        best = c if best is None else min(best, c)
+    return 0.0 if best is None else max(LIMITER_CEILING_MIN, best)
+
+
+def sync_limiters(state, snap, helpers):
+    """Follow each output's volume live: the ceiling is pushed into the running limiter
+    (pw-cli set-param, no restart) whenever it moves by more than 0.1 dB."""
+    for box in core.all_boxes(state):
+        if not core.limiter_on(state, box):
+            continue
+        key = f"limit:{box}"
+        want = limiter_ceiling(state, box, snap)
+        helpers.limit_want[box] = want
+        if key not in helpers.procs:
+            continue
+        have = helpers.pushed.get(key, helpers.baked.get(key))
+        if have is not None and abs(have - want) < 0.1:
+            continue
+        node = snap.by_name.get(core.limiter_names(box)[0])
+        if node is None:
+            continue
+        params = " ".join(f'"{k}" {v:.6f}' for k, v in limiter_controls(want).items())
+        r = run(["pw-cli", "set-param", str(node.id), "Props", f"{{ params = [ {params} ] }}"])
+        if r.returncode != 0:
+            log(f"limiter {box!r}: setting the ceiling failed: {r.stderr.strip()}")
+        else:
+            log(f"limiter {box!r}: ceiling {core.limiter_settings(state, box)['db']:.0f} dB -> peaks at {want:.1f} dBFS")
+        helpers.pushed[key] = want
+
+
 def _webrtc_config(in_name, out_name, description):
     description = sanitize_description(description)
     return f"""
@@ -370,6 +518,7 @@ class Helpers:
         self.procs = {}      # key -> {"popen", "path", "sig"}
         self.last_start = {}
         self.baked = {}      # key -> a live control's value written into its config at start
+        self.limit_want = {} # box -> the limiter ceiling (dBFS) it should run at
         self.pushed = {}     # key -> the value last pushed live since
         atexit.register(self.stop_all)
 
@@ -489,6 +638,7 @@ def sync_ns_controls(state, snap, helpers):
 
 
 _warned_full = set()
+_warned_limiter = set()
 
 
 def deepfilter_plugin(state, box):
@@ -545,6 +695,22 @@ def sync_helpers(state, helpers):
                     return _dpdfnet_command(in_name, out_name, desc, model, strength)
                 return _webrtc_config(in_name, out_name, desc)
             helpers.ensure(key, f"{method}:{model}" if model else method, make)
+        if core.limiter_on(state, box):
+            key = f"limit:{box}"
+            if not _LIMITER_LADSPA_PATH:
+                if key not in _warned_limiter:
+                    _warned_limiter.add(key)
+                    log("can't start the loudness limiter -- CONDUIT_LIMITER_LADSPA_PATH isn't set (rebuilt?)")
+            else:
+                wanted.add(key)
+
+                def make_limiter(box=box, desc=desc, key=key):
+                    c = helpers.limit_want.get(box, 0.0)
+                    helpers.baked[key] = c
+                    helpers.pushed.pop(key, None)
+                    in_name, out_name = core.limiter_names(box)
+                    return _limiter_config(in_name, out_name, desc, c)
+                helpers.ensure(key, "limiter", make_limiter)
         if core.eq_enabled(state, box):
             eq = core.eq_config(state, box)
             key = f"eq:{box}"
@@ -1046,6 +1212,7 @@ def run_cycle(state, snap, rt, slow=True, now=None):
     sync_custom_conduits(state, snap)
     sync_soundboards(state, snap, rt.applied, slow)
     sync_gain_nodes(core.gain_specs(state), snap, rt.applied, slow)
+    sync_limiters(state, snap, rt.helpers)     # first: a limiter starts at the right ceiling
     sync_helpers(state, rt.helpers)
     sync_ns_controls(state, snap, rt.helpers)
     plan = core.compute_plan(state, snap)

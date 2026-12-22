@@ -232,6 +232,21 @@ check(cdlg.method_label("dpdfnet", "DPDFNet").endswith("(not installed)"), "a me
 (core.CONFIG_DIR / core.CAPABILITIES_FILE_NAME).unlink()
 core.set_noise_suppression(c.state, "mic", "none"); c.commit()
 
+# ---- Loudness Limit menu
+from PySide6.QtWidgets import QMenu as _QMenu
+mm = _QMenu()
+sub = cdlg.add_limiter_menu(mm, None, c, "speaker")
+check(sub is not None and sub.title() == "Loudness Limit: Off", f"off by default ({sub.title() if sub else None})")
+acts = {a.text(): a for a in sub.actions() if a.text()}
+acts["90 dB"].trigger(); QTest.qWait(30)
+check(core.load_state()["speaker"]["limiter"] == {"enabled": True, "db": 90.0}, "a preset turns it on at that level")
+mm = _QMenu(); sub = cdlg.add_limiter_menu(mm, None, c, "speaker")
+check(sub.title() == "Loudness Limit: 90 dB", "the menu shows it")
+{a.text(): a for a in sub.actions() if a.text()}["Limit Loud Sounds"].trigger(); QTest.qWait(30)
+check(core.load_state()["speaker"]["limiter"]["enabled"] is False and core.load_state()["speaker"]["limiter"]["db"] == 90.0,
+      "unchecking turns it off and keeps the level")
+check(cdlg.add_limiter_menu(_QMenu(), None, c, "mic") is None, "not on the mic")
+
 # entry points
 from conduit_gui import ConduitWindow
 w = ConduitWindow(c); w.resize(1300, 850); w.show(); QTest.qWait(80)

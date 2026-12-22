@@ -172,6 +172,8 @@ class Controller(QObject):
                 mine, theirs = core.hub_config(self.state, box), core.hub_config(disk, box)
                 if mine and theirs and "muted" in theirs:
                     mine["muted"] = theirs["muted"]
+                if mine and theirs and "limiter" in theirs:       # set from the Plasma widget
+                    mine["limiter"] = theirs["limiter"]
         self._last_written = copy.deepcopy(disk)
         self._recompute()
         self.state_changed.emit()

@@ -1,0 +1,17 @@
+{
+    "KPlugin": {
+        "Authors": [ { "Name": "mrtw" } ],
+        "Category": "Multimedia",
+        "Description": "Live headphone level (estimated dB), 7-day exposure and Conduit's loudness limit",
+        "Icon": "audio-headphones",
+        "Id": "org.conduit.hearing",
+        "License": "GPL-3.0-or-later",
+        "Name": "Headphone Level",
+        "Version": "1.0",
+        "Website": "https://github.com/mr-tinkle-winkle/conduit"
+    },
+    "KPackageStructure": "Plasma/Applet",
+    "X-Plasma-API-Minimum-Version": "6.0",
+    "X-Plasma-NotificationArea": "true",
+    "X-Plasma-NotificationAreaCategory": "Hardware"
+}

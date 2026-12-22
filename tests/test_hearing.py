@@ -1,0 +1,196 @@
+"""conduit_hearing tests: A-weighting, the dB estimate, the limiter's ceiling math, exposure /
+dose, which outputs count as headphones, the service's tick, and the CLI.  Needs numpy.
+
+    python3 tests/test_hearing.py
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import conduit_hearing as h  # noqa: E402
+
+FAILS = []
+
+
+def check(cond, msg):
+    print(("PASS " if cond else "FAIL ") + msg)
+    if not cond:
+        FAILS.append(msg)
+
+
+def tmp_env():
+    d = Path(tempfile.mkdtemp())
+    os.environ["XDG_CONFIG_HOME"] = str(d / "config")
+    os.environ["XDG_STATE_HOME"] = str(d / "state")
+    os.environ["XDG_RUNTIME_DIR"] = str(d / "run")
+    (d / "run").mkdir()
+    return d
+
+
+def sine(f, amp=1.0, n=h.BLOCK, rate=h.RATE):
+    import numpy as np
+    t = np.arange(n) / rate
+    x = amp * np.sin(2 * np.pi * f * t)
+    return np.stack([x, x], axis=1)
+
+
+def test_math():
+    print("-- A-weighting and the dB estimate")
+    check(abs(h.a_weight_db(1000)) < 0.01, f"A(1 kHz) = 0 dB ({h.a_weight_db(1000):.3f})")
+    check(abs(h.a_weight_db(100) + 19.1) < 0.1, f"A(100 Hz) = -19.1 dB ({h.a_weight_db(100):.2f})")
+    check(abs(h.a_weight_db(4000) - 1.0) < 0.1, f"A(4 kHz) = +1.0 dB ({h.a_weight_db(4000):.2f})")
+    an = h.Analyzer()
+    ms = an.mean_square(sine(1000))
+    lv = h.level_db(float(ms[0]), 1.0, 100.0)
+    check(abs(lv - 100.0) < 0.2, f"a full-scale 1 kHz sine at 100% volume = the calibration ({lv:.2f} dB)")
+    lv = h.level_db(float(an.mean_square(sine(1000, 0.1))[0]), 1.0, 100.0)
+    check(abs(lv - 80.0) < 0.2, f"-20 dBFS -> 80 dB ({lv:.2f})")
+    lv = h.level_db(float(an.mean_square(sine(1000))[0]), 0.5, 100.0)
+    check(abs(lv - (100 + 20 * math.log10(0.5))) < 0.2, f"half the volume (linear) -> -6 dB ({lv:.2f})")
+    lv = h.level_db(float(an.mean_square(sine(100))[0]), 1.0, 100.0)
+    check(abs(lv - 80.9) < 0.6, f"bass counts less, like a dB(A) meter: 100 Hz full scale = {lv:.1f} dB")
+    check(h.level_db(0.0, 1.0, 100) is None and h.level_db(0.5, 0.0, 100) is None, "silence / zero volume: no level")
+
+    print("-- the limiter's ceiling")
+    check(h.limiter_ceiling_dbfs(85, 100, 1.0) == -15.0, "85 dB on a 100 dB device at full volume: peaks at -15 dBFS")
+    check(abs(h.limiter_ceiling_dbfs(85, 100, 0.5) - (-15 + 6.0206)) < 1e-3, "half volume: 6 dB more room")
+    check(h.limiter_ceiling_dbfs(85, 100, 0.1) == 0.0, "quiet enough already: no limiting")
+
+    print("-- exposure (WHO / ITU-T H.870: 80 dB(A) for 40 h a week)")
+    e80 = 10 ** 8 * 40 * 3600
+    check(abs(h.dose_fraction(e80) - 1.0) < 1e-9, "80 dB for 40 h = 100%")
+    e83 = 10 ** 8.3 * 20 * 3600
+    check(abs(h.dose_fraction(e83) - 1.0) < 0.01, "83 dB for 20 h = 100% too (3 dB halves the time)")
+    check(abs(h.average_db(10 ** 7.5 * 10, 10) - 75) < 1e-9, "average while listening")
+
+
+def dump(*objs):
+    return list(objs)
+
+
+def node(i, name, desc, cls="Audio/Sink", vols=(1.0, 1.0), mute=False, state="running", **props):
+    return {"id": i, "type": "PipeWire:Interface:Node",
+            "info": {"state": state, "props": {"node.name": name, "node.description": desc, "media.class": cls, **props},
+                     "params": {"Props": [{"channelVolumes": list(vols), "mute": mute}]}}}
+
+
+def monitor(i, nid, ch):
+    return {"id": i, "type": "PipeWire:Interface:Port",
+            "info": {"props": {"node.id": nid, "port.direction": "out", "port.monitor": True,
+                               "port.name": f"monitor_{ch}", "audio.channel": ch}}}
+
+
+def device(i, routes=(), **props):
+    return {"id": i, "type": "PipeWire:Interface:Device", "info": {"props": props, "params": {"Route": list(routes)}}}
+
+
+def test_devices():
+    print("-- which outputs count as headphones")
+    tmp_env()
+    s = h.load_settings()
+    d = dump(
+        node(40, "bluez_output.AA_BB.1", "WH-1000XM4", **{"device.api": "bluez5"}),
+        node(41, "alsa_output.pci-0000_00_1f.3.analog-stereo", "Built-in Audio Analog Stereo",
+             **{"device.id": 30, "card.profile.device": 4}),
+        device(30, [{"direction": "Output", "device": 4, "name": "analog-output-headphones", "description": "Headphones"}]),
+        node(42, "alsa_output.pci-0000_01_00.1.hdmi-stereo", "HDMI / DisplayPort", **{"device.id": 31}),
+        device(31),
+        node(43, "alsa_output.usb-SteelSeries_Arctis_7-00.analog-stereo", "Arctis 7 Game", **{"device.form-factor": "headset"}),
+        node(44, "alsa_output.pci-0000_00_1f.3.analog-stereo.2", "Speakers", **{"device.id": 32, "card.profile.device": 4}),
+        device(32, [{"direction": "Output", "device": 4, "name": "analog-output-speaker", "description": "Speakers"}]),
+        node(45, "conduit_virtual_speaker", "Conduit Virtual Speaker"),
+        node(46, "spotify", "spotify", cls="Stream/Output/Audio"),
+        monitor(100, 40, "FL"), monitor(101, 40, "FR"),
+    )
+    outs = {o["id"]: o for o in h.outputs_from_dump(d, s)}
+    check(set(outs) == {40, 41, 42, 43, 44}, "real outputs only (not Conduit's, not app streams)")
+    check(outs[40]["counted"] and outs[41]["counted"] and outs[43]["counted"],
+          "Bluetooth, the jack's Headphones port and a headset count")
+    check(not outs[42]["counted"] and not outs[44]["counted"], "HDMI and the Speakers port don't")
+    check(outs[40]["monitor_ports"] == [(100, "FL"), (101, "FR")], "its monitor ports")
+    s2 = {"devices": {"alsa_output.pci-0000_01_00.1.hdmi-stereo": {"kind": "headphones", "calibration": 95.0},
+                      "bluez_output.AA_BB.1": {"kind": "speakers", "calibration": 100.0}}, "limit": 80, "notify": True}
+    outs = {o["id"]: o for o in h.outputs_from_dump(d, s2)}
+    check(outs[42]["counted"] and not outs[40]["counted"] and outs[40]["auto"] == "headphones",
+          "your choice wins over the guess (and the guess is still shown)")
+
+
+def test_service():
+    print("-- the service: level, exposure, status")
+    tmp_env()
+
+    class FakeTap:
+        def __init__(self, sid):
+            self.sink_id, self.blocks = sid, []
+    d = dump(node(40, "bluez_output.X", "Buds", **{"device.api": "bluez5"}, vols=(0.5, 0.5)),
+             monitor(100, 40, "FL"), monitor(101, 40, "FR"))
+    svc = h.Service.__new__(h.Service)
+    svc.analyzer = h.Analyzer()
+    svc.settings = h.load_settings()
+    svc.history = h.History()
+    svc.outputs = {o["id"]: o for o in h.outputs_from_dump(d, svc.settings)}
+    svc.taps = {40: FakeTap(40)}
+    svc.display, svc.levels, svc.last_audio = {}, {}, {}
+    ms = svc.analyzer.mean_square(sine(1000, 0.5))          # -6 dBFS at 50% (linear) volume: 100-6-6 = 88
+    now = time.time()
+    for k in range(20):                                     # 10 s of it
+        svc.taps[40].blocks = [ms] * 4
+        sid, lvl = svc.tick(100.0 + k * 0.5, now)
+    check(sid == 40 and abs(lvl - 87.96) < 0.3, f"88 dB: -6 dBFS through a 50% volume on a 100 dB device ({lvl:.2f})")
+    st = svc.status(sid, lvl, now)
+    check(st["status"] == "loud" and st["device"] == "Buds" and st["headphones"], "over 80: Loud")
+    secs = 20 * 4 * h.BLOCK / h.RATE
+    check(abs(st["today"]["seconds"] - secs) <= 1 and abs(st["week"]["avg"] - 88.0) < 0.3,
+          f"exposure counted: {st['today']['seconds']} s at {st['week']['avg']} dB")
+    want = 10 ** (st["week"]["avg"] / 10) * secs / (10 ** 8 * 144000) * 100
+    check(abs(st["week"]["dose"] - want) < 0.05, f"dose {st['week']['dose']}% of the week")
+    check(len(st["days"]) == 7 and st["days"][-1]["seconds"] > 0, "7 days for the chart, today last")
+    svc.outputs[40]["muted"] = True
+    svc.taps[40].blocks = [ms] * 4
+    svc.tick(200.0, now)
+    sid, lvl = svc.tick(202.0, now)
+    check(lvl is None and svc.status(sid, lvl, now)["status"] == "idle", "muted: nothing reaches your ears")
+    svc.history.save()
+    again = h.History()
+    check(again.summary(now)["today"]["seconds"] == st["today"]["seconds"], "history saved and read back")
+
+
+def test_cli():
+    print("-- conduit-hearing set / status")
+    d = tmp_env()
+    h.main(["set", "calibration", "bluez_output.X", "106"])
+    h.main(["set", "kind", "alsa_output.y", "headphones"])
+    h.main(["set", "notify", "off"])
+    s = h.load_settings()
+    check(s["devices"]["bluez_output.X"]["calibration"] == 106 and s["devices"]["alsa_output.y"]["kind"] == "headphones"
+          and s["notify"] is False, "settings saved")
+    (d / "config" / "conduit").mkdir(parents=True, exist_ok=True)
+    (d / "config" / "conduit" / "state.json").write_text(json.dumps({"version": 2, "speaker": {"volume": 1.0}}))
+    h.main(["set", "limiter", "on"])
+    h.main(["set", "limiter-db", "92"])
+    raw = json.loads((d / "config" / "conduit" / "state.json").read_text())
+    check(raw["speaker"]["limiter"] == {"enabled": True, "db": 92.0} and raw["speaker"]["volume"] == 1.0,
+          "the limiter is Conduit's setting (state.json), the rest of the file kept")
+    h.main(["set", "limiter-db", "500"])
+    check(h.limiter_settings()["db"] == h.LIMITER_MAX_DB, "clamped to a sane range")
+
+
+if __name__ == "__main__":
+    try:
+        import numpy  # noqa: F401
+    except ImportError:
+        print("SKIP (needs numpy)")
+        sys.exit(0)
+    test_math()
+    test_devices()
+    test_service()
+    test_cli()
+    print(f"\n{len(FAILS)} FAILED" if FAILS else "\nall passed")
+    sys.exit(1 if FAILS else 0)

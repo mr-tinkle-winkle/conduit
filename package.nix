@@ -5,12 +5,14 @@
 #                         formats libsndfile can't read) and parec (pulseaudio, the
 #                         spectrum analyser's fallback capture tool)
 #   $out/bin/conduit      the GUI / CLI flags
+#   $out/bin/conduit-hearing   headphone level service / CLI (the Plasma widget's backend)
+#   $out/share/plasma/plasmoids/org.conduit.hearing   the "Headphone Level" widget
 #   $out/share/icons/...  the logo at every launcher size
 #
 # Everything runs from the store path, so a rebuild can never leave a stale
 # copy behind (the old /etc/conduit/*.py copies are gone; /etc/conduit is now
 # just a symlink to share/conduit for poking around).
-{ lib, stdenvNoCC, makeWrapper, imagemagick, python3, qt6, pipewire, wireplumber, pulseaudio, ffmpeg-headless }:
+{ lib, stdenvNoCC, makeWrapper, imagemagick, python3, qt6, pipewire, wireplumber, pulseaudio, ffmpeg-headless, libnotify }:
 
 let
   # numpy: the equaliser's live spectrum (it falls back to a slow pure-Python FFT without it)
@@ -30,7 +32,7 @@ let
 in
 stdenvNoCC.mkDerivation {
   pname = "conduit";
-  version = "2.8.2";
+  version = "2.9.0";
   inherit src;
   nativeBuildInputs = [ makeWrapper imagemagick ];
   dontBuild = true;
@@ -46,6 +48,14 @@ stdenvNoCC.mkDerivation {
       --set QT_PLUGIN_PATH "${qtPluginPath}" \
       --set QT_QPA_PLATFORM_PLUGIN_PATH "${qtPluginPath}/platforms" \
       --prefix PATH : "${lib.makeBinPath [ pipewire wireplumber pulseaudio ffmpeg-headless ]}"
+
+    # Headphone Level: the measuring service / CLI (numpy for the A-weighting) and its widget
+    makeWrapper ${guiPython}/bin/python3 $out/bin/conduit-hearing \
+      --add-flags $out/share/conduit/conduit_hearing.py \
+      --set PYTHONDONTWRITEBYTECODE 1 \
+      --prefix PATH : "${lib.makeBinPath [ pipewire wireplumber libnotify ]}"
+    mkdir -p $out/share/plasma/plasmoids
+    cp -r plasmoid/org.conduit.hearing $out/share/plasma/plasmoids/
 
     ${lib.concatMapStringsSep "\n" (sz: ''
       mkdir -p $out/share/icons/hicolor/${toString sz}x${toString sz}/apps

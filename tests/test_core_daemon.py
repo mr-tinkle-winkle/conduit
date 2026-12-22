@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import sys
 import tempfile
 from pathlib import Path
@@ -810,7 +811,76 @@ def test_mute_from_tray():
     check(core.load_state()["mic"]["muted"] is True, "after the hold, the tray's mute is adopted again")
 
 
+def test_limiter():
+    print("-- loudness limiter")
+    use_tmp_config()
+    pw, ids = standard_graph()
+    pw.install(core, daemon)
+    saved = daemon._LIMITER_LADSPA_PATH
+    daemon._LIMITER_LADSPA_PATH = "/fake/fast_lookahead_limiter_1913.so"
+    try:
+        c = daemon.limiter_controls(-15.0)
+        check(c["lim:Limit (dB)"] == -15.0 and c["pre_l:Gain 1"] == 1.0 and c["post_r:Gain 1"] == 1.0
+              and c["lim:Input gain (dB)"] == 0.0, "down to -20 dBFS: just the plugin's limit")
+        c = daemon.limiter_controls(-50.0)
+        lift = 20 * math.log10(c["pre_l:Gain 1"]) + c["lim:Input gain (dB)"]
+        drop = 20 * math.log10(c["post_l:Gain 1"])
+        check(c["lim:Limit (dB)"] == -20.0 and abs(lift + drop) < 1e-9 and abs(c["lim:Limit (dB)"] + drop + 50) < 1e-9
+              and c["pre_l:Gain 1"] <= 10.0 + 1e-9 and c["lim:Input gain (dB)"] <= 20.0,
+              "below that: lifted into the limiter and dropped after -- quiet audio unchanged, peaks at -50")
+        st = core.default_state()
+        ry = core.new_cell(st, "Ryzen HD Audio Controller Analog Stereo", "speaker")
+        for ch in ("FL", "FR"):
+            core.new_link(st, core.HUB_SPEAKER, ch, ry["id"], ch)
+        core.set_limiter(st, "speaker", True, 85)
+        core.save_state(st)
+        check(core.load_state()["speaker"]["limiter"] == {"enabled": True, "db": 85.0}, "saved in state.json")
+        (core.CONFIG_DIR / "hearing.json").write_text(json.dumps({"devices": {"alsa_output.ryzen": {"calibration": 100}}}))
+        daemon.conduit_hearing.config_dir = lambda: core.CONFIG_DIR
+        configs = []
+        rt = daemon.Runtime()
+        spawn = fake_spawn(pw)
+        rt.helpers.spawn = lambda text, key: (configs.append(text), spawn(text, key))[1]
+        cycles(pw, 4, rt)
+        lin, lout = (pw.node_by_name(n) for n in core.limiter_names("speaker"))
+        cfg = next((t for t in configs if "fastLookaheadLimiter" in t), "")
+        check(lin is not None and lout is not None and '"Limit (dB)" = -15.000' in cfg,
+              "starts at the right ceiling: 85 dB on a 100 dB device at full volume = -15 dBFS peaks")
+        check(links_between(pw, ids["vspk"], lin) and links_between(pw, lout, ids["ryzen_sink"])
+              and not links_between(pw, ids["vspk"], ids["ryzen_sink"]), "Virtual Speaker -> limiter -> the output")
+        pw.volumes[ids["ryzen_sink"]] = 0.9                          # turn it down a bit (wpctl scale)
+        cycles(pw, 2, rt)
+        got = pw.controls.get(lin, {}).get("lim:Limit (dB)")
+        want = 85 - 100 - 20 * math.log10(0.9 ** 3)
+        check(got is not None and abs(got - want) < 0.05, f"follows the volume live ({got} vs {want:.2f})")
+        pw.volumes[ids["ryzen_sink"]] = 0.4
+        cycles(pw, 2, rt)
+        check(pw.controls[lin]["lim:Limit (dB)"] == 0.0, "quiet enough already: the limiter stays out of the way")
+        pw.volumes[ids["ryzen_sink"]] = 1.0
+        (core.CONFIG_DIR / "hearing.json").write_text(json.dumps({"devices": {"alsa_output.ryzen": {"calibration": 118}}}))
+        cycles(pw, 2, rt)
+        ctl = pw.controls[lin]
+        peak = ctl["lim:Limit (dB)"] + 20 * math.log10(ctl["post_l:Gain 1"])
+        check(abs(peak - (85 - 118)) < 0.05, f"a louder device's calibration lowers it past -20 dBFS ({peak:.2f})")
+        check(len([t for t in configs if "fastLookaheadLimiter" in t]) == 1, "all live: never restarted")
+        # the soundboard goes through the limiter
+        st = core.load_state(); core.set_soundboard(st, "speaker", True) if hasattr(core, "set_soundboard") else st["speaker"].update(soundboard=True)
+        core.save_state(st)
+        cycles(pw, 4, rt)
+        sb = pw.node_by_name(core.soundboard_node_name("speaker"))
+        check(sb is not None and links_between(pw, sb, lin) and not links_between(pw, sb, ids["ryzen_sink"]),
+              "soundboard sounds can't get past it")
+        st = core.load_state(); core.set_limiter(st, "speaker", False); core.save_state(st)
+        cycles(pw, 4, rt)
+        check(pw.node_by_name(core.limiter_names("speaker")[0]) is None and links_between(pw, ids["vspk"], ids["ryzen_sink"]),
+              "off: removed, the Virtual Speaker plays straight to the output again")
+        check(not core.limiter_supported("mic") and "limiter" not in core.load_state()["mic"], "not offered on the mic")
+    finally:
+        daemon._LIMITER_LADSPA_PATH = saved
+
+
 if __name__ == "__main__":
+    test_limiter()
     test_mute_from_tray()
     test_ns_models_and_dpdfnet()
     test_deepfilternet()
