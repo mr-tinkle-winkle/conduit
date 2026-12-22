@@ -292,8 +292,11 @@ check(mw <= 600, f"the window goes down to {mw} px (was 1031 before the headers 
 from conduit_header import BoxHeader
 w.btn_list.click(); QTest.qWait(200)
 hs = {h.box: h for h in w.findChildren(BoxHeader) if h.isVisible()}
-check(hs["speaker"].limit.isVisible() and not hs["mic"].limit.isVisible(),
-      "the List tab has the Loudness Limit button (outputs only, not the mic)")
+check(hs["speaker"].limit.isVisible() and hs["mic"].limit.isVisible(),
+      "the List tab has the Loudness Limit button (the mic too)")
+from conduit_list import Row as _Row
+_rows = [r for r in w.findChildren(_Row) if r.isVisible() and not core.is_hub(r.endpoint)]
+check(_rows and all(r.lim.isVisible() for r in _rows), "...and every app / device row has its own")
 core.set_limiter(w.c.state, "speaker", True, 90); w.c.commit(); QTest.qWait(100)
 check(hs["speaker"].limit.text() == "Limit 90 dB ●", f"it shows the level when on ({hs['speaker'].limit.text()})")
 w.resize(520, 800); QTest.qWait(300)
@@ -314,7 +317,7 @@ lp = conduit_limitview._open.get((id(w.c), "speaker"))
 check(lp is not None and lp.isVisible() and lp.slider.value() == 85 and not lp.on.isChecked(), "the Limit button opens the panel")
 lp.slider.setValue(92); QTest.qWait(250)
 st_ = core.load_state()["speaker"]["limiter"]
-check(st_ == {"enabled": True, "db": 92.0}, f"dragging sets it (and turns it on), applied while dragging: {st_}")
+check({k: st_[k] for k in ("enabled", "db")} == {"enabled": True, "db": 92.0}, f"dragging sets it (and turns it on), applied while dragging: {st_}")
 lp.minus.click(); lp.minus.click(); QTest.qWait(250)
 check(core.load_state()["speaker"]["limiter"]["db"] == 90.0 and lp.value.text() == "90 dB", "- steps 1 dB")
 next(b for b in lp.findChildren(kit.CustomButton) if b.text() == "80").click(); QTest.qWait(250)
@@ -329,7 +332,7 @@ check(core.load_state()["speaker"]["limiter"]["db"] == 82.0 and lp.slider.value(
       "scrolling on the Limit button nudges it, and the open panel follows")
 check(hdr.limit.text() == "Limit 82 dB ●", "the button shows it")
 lp.on.setChecked(False); QTest.qWait(250)
-check(core.load_state()["speaker"]["limiter"] == {"enabled": False, "db": 82.0}, "off keeps the level")
+check({k: core.load_state()["speaker"]["limiter"][k] for k in ("enabled", "db")} == {"enabled": False, "db": 82.0}, "off keeps the level")
 lp.grab().save(str(d / "limit_panel.png"))
 lp.close()
 

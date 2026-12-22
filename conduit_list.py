@@ -13,7 +13,7 @@ else -- links, events -- still uses it).
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
 from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QScrollArea, QSizePolicy, QVBoxLayout,
                                QWidget)
 
@@ -87,14 +87,14 @@ class Row(QFrame):
         self.section, self.endpoint, self.link_ids = section, endpoint, list(link_ids)
         c = section.c
         h = QHBoxLayout(self)
-        h.setContentsMargins(6, 2, 4, 2)
-        h.setSpacing(6)
+        h.setContentsMargins(4, 2, 2, 2)
+        h.setSpacing(4)
         self.enabled = kit.CustomCheckBox("")
         self.enabled.setToolTip("Untick to block these links without removing them")
         self.enabled.toggled.connect(self._toggle)
         h.addWidget(self.enabled)
         self.label = QLabel()
-        self.label.setMinimumWidth(60)
+        self.label.setMinimumWidth(36)
         self.label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         h.addWidget(self.label, 1)
         self.vol = kit.CustomDoubleSpinBox()
@@ -102,10 +102,20 @@ class Row(QFrame):
         self.vol.setSingleStep(0.1)
         self.vol.setDecimals(2)
         self.vol.setSuffix("x")
-        self.vol.setFixedWidth(84)
+        self.vol.setFixedWidth(74)
         self.vol.setToolTip("Volume of these links -- an inline gain stage; doesn't touch the device's own volume")
         self.vol.valueChanged.connect(self._volume)
         h.addWidget(self.vol)
+        # Loudness Limit for this app / device (click: the panel; scroll: nudge 1 dB)
+        self.lim = kit.CustomButton("Lim")
+        self.lim.setToolTip("Loudness Limit for this app / device -- click to set it, scroll to nudge it")
+        self.lim.clicked.connect(self._limit)
+        self.lim.installEventFilter(self)
+        keep_l = self.lim.sizePolicy()
+        keep_l.setRetainSizeWhenHidden(True)
+        self.lim.setSizePolicy(keep_l)
+        self.lim.setVisible(core.limiter_supported(endpoint, c.state))
+        h.addWidget(self.lim)
         self.ad = kit.CustomButton("^")
         self.ad.setToolTip("Auto-Detect")
         self.ad.clicked.connect(self._auto_detect)
@@ -151,6 +161,23 @@ class Row(QFrame):
             w.blockSignals(False)
         if cell is not None:
             self.ad.setText("^ ✓" if dlg.auto_detect_active(cell["auto_detect"]) else "^")
+            on = core.limiter_on(st, self.endpoint)
+            self.lim.setText("Lim ●" if on else "Lim")        # compact: rows sit side by side
+            self.lim.setToolTip(("Loudness Limit: " + core.limiter_label(st, self.endpoint) if on else
+                                 "Loudness Limit: off") + " -- click to set it, scroll to nudge it")
+
+    def _limit(self):
+        import conduit_limitview
+        conduit_limitview.open_limit(self.window(), self.section.c, self.endpoint, anchor=self.lim)
+
+    def eventFilter(self, obj, e):
+        if obj is self.lim and e.type() == QEvent.Wheel:
+            import conduit_limitview
+            d = e.angleDelta().y()
+            if d:
+                conduit_limitview.nudge(self.section.c, self.endpoint, 1 if d > 0 else -1)
+            return True
+        return super().eventFilter(obj, e)
 
     def _links(self):
         st = self.section.c.state

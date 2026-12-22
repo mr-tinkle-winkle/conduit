@@ -223,17 +223,23 @@ def _custom_strength(parent, current, on_strength, name="DeepFilterNet"):
     on_strength(max(core.DEEPFILTER_STRENGTH_MIN, min(core.DEEPFILTER_STRENGTH_MAX, v)))
 
 
-def add_limiter_menu(menu, parent, controller, box):
-    """'Loudness Limit' submenu for an output device: on/off + the ceiling (estimated dB SPL)."""
-    if not core.limiter_supported(box):
+def add_limiter_menu(menu, parent, controller, target):
+    """'Loudness Limit' submenu for anything (a box, an app, a device): on/off + the level --
+    estimated dB SPL for what you hear, a dBFS peak level on the mic side."""
+    st = controller.state
+    if not core.limiter_supported(target, st):
         return None
-    lim = core.limiter_settings(controller.state, box)
+    lim = core.limiter_settings(st, target)
+    peak = core.limiter_mode(st, target) == "peak"
+    level = core.limiter_level(st, target)
 
     def commit(**kw):
-        core.set_limiter(controller.state, box, **kw)
+        core.set_limiter(controller.state, target, **kw)
         QTimer.singleShot(0, controller.commit)
-    sub = menu.addMenu(f"Loudness Limit: {(format(lim['db'], 'g') + ' dB') if lim['enabled'] else 'Off'}")
-    sub.setToolTip("Holds loud sounds down so what you hear never goes above this level.\n"
+    sub = menu.addMenu(f"Loudness Limit: {core.limiter_label(st, target) if lim['enabled'] else 'Off'}")
+    sub.setToolTip("Peaks are held at this level, so nothing from here goes above it\n"
+                   "(a digital peak level: what others hear)." if peak else
+                   "Holds loud sounds down so what you hear never goes above this level.\n"
                    "The level is estimated from each output's volume and calibration\n"
                    "(set calibration in the Headphone Level widget).")
     on = sub.addAction("Limit Loud Sounds")
@@ -241,13 +247,13 @@ def add_limiter_menu(menu, parent, controller, box):
     on.setChecked(lim["enabled"])
     on.triggered.connect(lambda v: commit(enabled=bool(v)))
     sub.addSeparator()
-    for db in core.LIMITER_PRESETS:
-        a = sub.addAction(f"{db:g} dB" + ("  (WHO safe level)" if db == 80 else ""))
+    for v in (core.LIMITER_PEAK_PRESETS if peak else core.LIMITER_PRESETS):
+        a = sub.addAction(f"{v:g} dBFS" if peak else f"{v:g} dB" + ("  (WHO safe level)" if v == 80 else ""))
         a.setCheckable(True)
-        a.setChecked(lim["enabled"] and abs(lim["db"] - db) < 1e-6)
-        a.triggered.connect(lambda _=False, d=db: commit(enabled=True, db=d))
+        a.setChecked(lim["enabled"] and abs(level - v) < 1e-6)
+        a.triggered.connect(lambda _=False, x=v: commit(enabled=True, level=x))
     sub.addSeparator()
-    sub.addAction("Adjust…", lambda: QTimer.singleShot(0, lambda: _open_limit(parent, controller, box)))
+    sub.addAction("Adjust…", lambda: QTimer.singleShot(0, lambda: _open_limit(parent, controller, target)))
     return sub
 
 

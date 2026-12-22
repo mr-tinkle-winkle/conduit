@@ -1567,7 +1567,7 @@ class GraphEditor(QWidget):
                            lambda: QTimer.singleShot(0, lambda: self._open_eq(it.box)))
             self._listen_action(menu, it.cell_id)
             self._lock_volume_action(menu, it.cell_id)
-            if not it.is_ns and not it.cell_id.endswith(".mic"):
+            if not it.is_ns:
                 dlg.add_limiter_menu(menu, self, self.c, it.box)
             if not it.is_ns:
                 sb = menu.addAction("Soundboard")
@@ -1606,6 +1606,7 @@ class GraphEditor(QWidget):
         menu.addAction(f"Volume…  ({dlg.format_volume(cell['volume'])})", lambda: QTimer.singleShot(0, lambda: self._cell_volume(cid)))
         self._listen_action(menu, cid)
         self._lock_volume_action(menu, cid)
+        dlg.add_limiter_menu(menu, self, self.c, cid)
         menu.addAction("Recolor…", lambda: QTimer.singleShot(0, lambda: self._cell_color(cid)))
         if cell.get("color"):
             menu.addAction("Reset Colour", lambda: self._set_cell(cid, color=None))

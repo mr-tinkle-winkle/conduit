@@ -239,13 +239,22 @@ sub = cdlg.add_limiter_menu(mm, None, c, "speaker")
 check(sub is not None and sub.title() == "Loudness Limit: Off", f"off by default ({sub.title() if sub else None})")
 acts = {a.text(): a for a in sub.actions() if a.text()}
 acts["90 dB"].trigger(); QTest.qWait(30)
-check(core.load_state()["speaker"]["limiter"] == {"enabled": True, "db": 90.0}, "a preset turns it on at that level")
+check({k: core.load_state()["speaker"]["limiter"][k] for k in ("enabled", "db")} == {"enabled": True, "db": 90.0}, "a preset turns it on at that level")
 mm = _QMenu(); sub = cdlg.add_limiter_menu(mm, None, c, "speaker")
 check(sub.title() == "Loudness Limit: 90 dB", "the menu shows it")
 {a.text(): a for a in sub.actions() if a.text()}["Limit Loud Sounds"].trigger(); QTest.qWait(30)
 check(core.load_state()["speaker"]["limiter"]["enabled"] is False and core.load_state()["speaker"]["limiter"]["db"] == 90.0,
       "unchecking turns it off and keeps the level")
-check(cdlg.add_limiter_menu(_QMenu(), None, c, "mic") is None, "not on the mic")
+_keep_m = _QMenu(); msub = cdlg.add_limiter_menu(_keep_m, None, c, "mic")
+macts = {a.text(): a for a in msub.actions() if a.text()}
+check("-6 dBFS" in macts and "90 dB" not in macts, "the mic gets one too, in dBFS peak levels")
+macts["-10 dBFS"].trigger(); QTest.qWait(30)
+check(core.load_state()["mic"]["limiter"]["enabled"] and core.load_state()["mic"]["limiter"]["peak"] == -10.0,
+      "a mic preset sets its peak level")
+cell = core.new_cell(c.state, "spotify", "speaker"); c.commit()
+_keep_c = _QMenu(); csub = cdlg.add_limiter_menu(_keep_c, None, c, cell["id"])
+{a.text(): a for a in csub.actions() if a.text()}["85 dB"].trigger(); QTest.qWait(30)
+check(core.cell_by_id(core.load_state(), cell["id"])["limiter"]["db"] == 85.0, "and any app or device")
 
 # entry points
 from conduit_gui import ConduitWindow

@@ -5,7 +5,9 @@ conduit_limitview.py -- the Loudness Limit panel: set the level by dragging, not
   Level       a slider (60-110 dB) with the number big beside it, - / + for 1 dB steps, and
               presets; every change applies while you drag (the daemon pushes it into the
               running limiter live, no restart), so you can set it by ear
-  Opened from the Limit button in a box's header (scroll on that button nudges it 1 dB) and
+  Works for anything with a limit: a box, an app or a device.  What you hear is set in
+  estimated dB SPL (60-110); the mic side in dBFS peak level (-40-0), since it's what others hear.
+  Opened from the Limit button in a box's header or a List row (scroll on it nudges 1 dB) and
   from right-click > Loudness Limit > Adjust….
 """
 from __future__ import annotations
@@ -19,12 +21,17 @@ import conduit_core as core
 import conduit_dialogs as dlg
 
 
+def target_label(state, target):
+    return core.box_label(state, target) if target in core.all_boxes(state) else core.cell_label(state, target)
+
+
 class LimitPanel(kit.ThemedDialog):
     def __init__(self, controller, box, parent=None):
-        super().__init__(f"Loudness Limit — {core.box_label(controller.state, box)}", parent)
-        self.c, self.box = controller, box
+        super().__init__(f"Loudness Limit — {target_label(controller.state, box)}", parent)
+        self.c, self.box = controller, box          # `box`: any target (a box or a cell id)
         self.setModal(False)
         self._loading = False
+        self.peak = core.limiter_mode(controller.state, box) == "peak"
 
         self.on = kit.CustomCheckBox("Limit loud sounds")
         self.on.setToolTip("Hold loud sounds down so nothing plays above this level")
@@ -37,7 +44,9 @@ class LimitPanel(kit.ThemedDialog):
         self.minus.setToolTip("1 dB quieter")
         self.minus.clicked.connect(lambda: self._nudge(-1))
         self.slider = QSlider(Qt.Horizontal)
-        self.slider.setRange(int(core.LIMITER_MIN_DB), int(core.LIMITER_MAX_DB))
+        lo, hi = ((core.LIMITER_PEAK_MIN, core.LIMITER_PEAK_MAX) if self.peak else
+                  (core.LIMITER_MIN_DB, core.LIMITER_MAX_DB))
+        self.slider.setRange(int(lo), int(hi))
         self.slider.setSingleStep(1)
         self.slider.setPageStep(5)
         self.slider.setMinimumWidth(240)
@@ -59,9 +68,10 @@ class LimitPanel(kit.ThemedDialog):
 
         presets = QHBoxLayout()
         presets.setSpacing(6)
-        for db in core.LIMITER_PRESETS:
+        for db in (core.LIMITER_PEAK_PRESETS if self.peak else core.LIMITER_PRESETS):
             b = kit.CustomButton(f"{db:g}")
-            b.setToolTip(f"{db:g} dB" + (" -- the WHO safe level for long listening" if db == 80 else ""))
+            b.setToolTip(f"{db:g} dBFS peak" if self.peak else
+                         f"{db:g} dB" + (" -- the WHO safe level for long listening" if db == 80 and not self.peak else ""))
             b.clicked.connect(lambda _=False, d=db: self._set(d))
             presets.addWidget(b)
         presets.addStretch(1)
@@ -82,25 +92,32 @@ class LimitPanel(kit.ThemedDialog):
 
     # -- model
     def _load(self, *_):
-        if not core.hub_config(self.c.state, self.box):
+        if not core.limiter_supported(self.box, self.c.state):
             self.close()
             return
+        if self.slider.isSliderDown() or self._commit.isActive():
+            return                                 # don't yank the handle while you drag
         lim = core.limiter_settings(self.c.state, self.box)
         self._loading = True
         self.on.setChecked(lim["enabled"])
-        self.slider.setValue(int(round(lim["db"])))
+        self.slider.setValue(int(round(core.limiter_level(self.c.state, self.box))))
         self._loading = False
         self._show()
 
     def _show(self):
         v = self.slider.value()
-        self.value.setText(f"{v} dB")
+        self.value.setText(f"{v} dBFS" if self.peak else f"{v} dB")
         on = self.on.isChecked()
         self.value.setEnabled(on)
-        self.note.setText(
-            ("Nothing plays above this level" if on else "Off -- drag the level to turn it on")
-            + (" (above 80 dB is loud for long listening)." if v > 80 else ".")
-            + " Estimated from each output's volume and calibration.")
+        if self.peak:
+            self.note.setText(("Peaks are held at this level" if on else "Off -- drag the level to turn it on")
+                              + ": a digital peak level, so shouting or a loud bang can't blow out "
+                                "the people you're talking to.")
+        else:
+            self.note.setText(
+                ("Nothing plays above this level" if on else "Off -- drag the level to turn it on")
+                + (" (above 80 dB is loud for long listening)." if v > 80 else ".")
+                + " Estimated from each output's volume and calibration.")
 
     def _apply(self, **kw):
         core.set_limiter(self.c.state, self.box, **kw)
@@ -119,15 +136,15 @@ class LimitPanel(kit.ThemedDialog):
             self._loading = True
             self.on.setChecked(True)
             self._loading = False
-        self._apply(enabled=True, db=float(v))
+        self._apply(enabled=True, level=float(v))
 
     def _set(self, db):
         self.slider.setValue(int(db))              # -> _slid
         if not self.on.isChecked():
-            self._apply(enabled=True, db=float(db))
+            self._apply(enabled=True, level=float(db))
 
     def _nudge(self, d):
-        self._set(max(core.LIMITER_MIN_DB, min(core.LIMITER_MAX_DB, self.slider.value() + d)))
+        self._set(max(self.slider.minimum(), min(self.slider.maximum(), self.slider.value() + d)))
 
     def closeEvent(self, e):
         try:
@@ -160,12 +177,15 @@ def open_limit(parent, controller, box, anchor=None) -> LimitPanel:
 
 def nudge(controller, box, delta) -> bool:
     """Scroll on the Limit button: 1 dB per notch while it's on.  True if it changed."""
-    lim = core.limiter_settings(controller.state, box)
-    if not lim["enabled"]:
+    st = controller.state
+    if not core.limiter_settings(st, box)["enabled"]:
         return False
-    new = max(core.LIMITER_MIN_DB, min(core.LIMITER_MAX_DB, lim["db"] + delta))
-    if new == lim["db"]:
+    peak = core.limiter_mode(st, box) == "peak"
+    lo, hi = (core.LIMITER_PEAK_MIN, core.LIMITER_PEAK_MAX) if peak else (core.LIMITER_MIN_DB, core.LIMITER_MAX_DB)
+    cur = core.limiter_level(st, box)
+    new = max(lo, min(hi, cur + delta))
+    if new == cur:
         return False
-    core.set_limiter(controller.state, box, db=new)
+    core.set_limiter(st, box, level=new)
     controller.commit()
     return True

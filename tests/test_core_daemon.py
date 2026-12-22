@@ -834,7 +834,7 @@ def test_limiter():
             core.new_link(st, core.HUB_SPEAKER, ch, ry["id"], ch)
         core.set_limiter(st, "speaker", True, 85)
         core.save_state(st)
-        check(core.load_state()["speaker"]["limiter"] == {"enabled": True, "db": 85.0}, "saved in state.json")
+        check({k: core.load_state()["speaker"]["limiter"][k] for k in ("enabled", "db")} == {"enabled": True, "db": 85.0}, "saved in state.json")
         (core.CONFIG_DIR / "hearing.json").write_text(json.dumps({"devices": {"alsa_output.ryzen": {"calibration": 100}}}))
         daemon.conduit_hearing.config_dir = lambda: core.CONFIG_DIR
         configs = []
@@ -874,12 +874,86 @@ def test_limiter():
         cycles(pw, 4, rt)
         check(pw.node_by_name(core.limiter_names("speaker")[0]) is None and links_between(pw, ids["vspk"], ids["ryzen_sink"]),
               "off: removed, the Virtual Speaker plays straight to the output again")
-        check(not core.limiter_supported("mic") and "limiter" not in core.load_state()["mic"], "not offered on the mic")
+        check(core.limiter_supported("mic") and core.limiter_mode(core.load_state(), "mic") == "peak",
+              "the mic has one too, as a peak level")
+    finally:
+        daemon._LIMITER_LADSPA_PATH = saved
+
+
+def test_cell_limiters():
+    print("-- loudness limits on any app / device")
+    use_tmp_config()
+    pw, ids = standard_graph()
+    pw.install(core, daemon)
+    saved = daemon._LIMITER_LADSPA_PATH
+    daemon._LIMITER_LADSPA_PATH = "/fake/fast_lookahead_limiter_1913.so"
+    daemon.conduit_hearing.config_dir = lambda: core.CONFIG_DIR
+    try:
+        st = core.default_state()
+        sp = core.new_cell(st, "spotify", "speaker")
+        ry = core.new_cell(st, "Ryzen HD Audio Controller Analog Stereo", "speaker", speaker=True)
+        yeti = core.new_cell(st, "Blue Yeti", "mic")
+        for ch in ("FL", "FR"):
+            core.new_link(st, sp["id"], ch, core.HUB_SPEAKER, ch)
+            core.new_link(st, core.HUB_SPEAKER, ch, ry["id"], ch)
+        core.new_link(st, yeti["id"], "MONO", core.HUB_MIC, "FL")
+        core.new_link(st, yeti["id"], "MONO", core.HUB_MIC, "FR")
+        check(core.limiter_supported(sp["id"], st) and core.limiter_supported(ry["id"], st)
+              and not core.limiter_supported(core.HUB_SPEAKER), "offered on apps and devices (not the hub stand-ins)")
+        check(core.limiter_mode(st, sp["id"]) == "spl" and core.limiter_mode(st, yeti["id"]) == "peak",
+              "what you hear: estimated dB; the mic side: a peak level")
+        core.set_limiter(st, sp["id"], enabled=True, level=80)
+        core.save_state(st)
+        (core.CONFIG_DIR / "hearing.json").write_text(json.dumps({"devices": {"alsa_output.ryzen": {"calibration": 100}}}))
+        configs = []
+        rt = daemon.Runtime()
+        spawn = fake_spawn(pw)
+        rt.helpers.spawn = lambda text, key: (configs.append(text), spawn(text, key))[1]
+        cycles(pw, 5, rt)
+        lin, lout = (pw.node_by_name(n) for n in core.limiter_names(sp["id"]))
+        check(lin is not None and links_between(pw, ids["spotify"], lin) and links_between(pw, lout, ids["vspk"])
+              and not links_between(pw, ids["spotify"], ids["vspk"]), "Spotify -> its limiter -> the Virtual Speaker")
+        check(links_between(pw, ids["vspk"], ids["ryzen_sink"]), "...the rest untouched")
+        cfg = next((t for t in configs if core.limiter_names(sp["id"])[0] in t), "")
+        check('"Limit (dB)" = -20.000' in cfg, "its ceiling comes from the output it reaches through the Virtual Speaker (80-100 = -20 dBFS)")
+        pw.volumes[ids["ryzen_sink"]] = 0.8
+        cycles(pw, 2, rt)
+        got = pw.controls.get(lin, {}).get("lim:Limit (dB)")
+        want = 80 - 100 - 20 * math.log10(0.8 ** 3)
+        check(got is not None and abs(got - want) < 0.05, f"...and follows that output's volume ({got} vs {want:.2f})")
+        pw.volumes[ids["ryzen_sink"]] = 1.0
+        # an output: the limiter goes in front of it
+        st = core.load_state(); core.set_limiter(st, ry["id"], enabled=True, level=90); core.save_state(st)
+        cycles(pw, 5, rt)
+        rin, rout = (pw.node_by_name(n) for n in core.limiter_names(ry["id"]))
+        check(rin is not None and links_between(pw, ids["vspk"], rin) and links_between(pw, rout, ids["ryzen_sink"])
+              and not links_between(pw, ids["vspk"], ids["ryzen_sink"]), "an output: Virtual Speaker -> its limiter -> the output")
+        # the mic side: a plain peak level
+        st = core.load_state(); core.set_limiter(st, yeti["id"], enabled=True, level=-10); core.save_state(st)
+        cycles(pw, 5, rt)
+        yin, yout = (pw.node_by_name(n) for n in core.limiter_names(yeti["id"]))
+        cfg = next((t for t in configs if core.limiter_names(yeti["id"])[0] in t), "")
+        check(yin is not None and links_between(pw, ids["yeti"], yin) and links_between(pw, yout, ids["vmic"])
+              and '"Limit (dB)" = -10.000' in cfg, "a mic: Yeti -> its limiter (peaks at -10 dBFS) -> the Virtual Mic")
+        st = core.load_state(); core.set_limiter(st, "mic", enabled=True, level=-3); core.save_state(st)
+        cycles(pw, 5, rt)
+        min_, mout = (pw.node_by_name(n) for n in core.limiter_names("mic"))
+        check(min_ is not None and links_between(pw, ids["vmic"], min_), "and the Virtual Mic itself")
+        check(core.load_state()["cells"][0]["limiter"]["db"] == 80.0, "an app's limit is saved with it")
+        st = core.load_state()
+        for t in (sp["id"], ry["id"], yeti["id"], "mic"):
+            core.set_limiter(st, t, enabled=False)
+        core.save_state(st)
+        cycles(pw, 5, rt)
+        check(not any(n["props"]["node.name"].startswith(core.LIMITER_NODE_PREFIX) for n in pw.nodes.values())
+              and links_between(pw, ids["spotify"], ids["vspk"]) and links_between(pw, ids["vspk"], ids["ryzen_sink"]),
+              "all off: every limiter gone, the links straight again")
     finally:
         daemon._LIMITER_LADSPA_PATH = saved
 
 
 if __name__ == "__main__":
+    test_cell_limiters()
     test_limiter()
     test_mute_from_tray()
     test_ns_models_and_dpdfnet()

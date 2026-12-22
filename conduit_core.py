@@ -209,7 +209,8 @@ def default_state() -> dict:
         "speaker": {"enabled": True, "volume": 1.0, "muted": False, "eq": conduit_eq.default_eq(),
                     "soundboard": False, "soundboard_volume": 1.0, "limiter": norm_limiter(None)},
         "mic": {"enabled": True, "volume": 1.0, "muted": False, "noise_suppression": "none",
-                "eq": conduit_eq.default_eq(), "soundboard": False, "soundboard_volume": 1.0},
+                "eq": conduit_eq.default_eq(), "soundboard": False, "soundboard_volume": 1.0,
+                "limiter": norm_limiter(None)},
         "custom": {"next_id": 1, "conduits": []},
         "soundboard": default_soundboard(),
         "daemon": dict(DEFAULT_DAEMON),
@@ -597,7 +598,7 @@ def normalize(data) -> dict:
         st[hub]["soundboard"] = bool(src.get("soundboard", False))
         st[hub]["soundboard_volume"] = soundboard_volume_value(src.get("soundboard_volume"))
     st["speaker"]["limiter"] = norm_limiter(st["speaker"].get("limiter"))
-    st["mic"].pop("limiter", None)
+    st["mic"]["limiter"] = norm_limiter(st["mic"].get("limiter"))
     if st["mic"].get("noise_suppression") not in NOISE_SUPPRESSION_METHODS:
         st["mic"]["noise_suppression"] = "none"
 
@@ -646,7 +647,8 @@ def normalize(data) -> dict:
             "blocked": bool(c.get("blocked", False)),
             "color": c.get("color") if isinstance(c.get("color"), str) else None,
             "auto_detect": _norm_auto_detect(c.get("auto_detect")),
-            "events": events})
+            "events": events,
+            **({"limiter": norm_limiter(c["limiter"])} if isinstance(c.get("limiter"), dict) else {})})
     cell_ids = {c["id"] for c in st["cells"]}
 
     max_link = 0
@@ -1213,58 +1215,118 @@ def cell_all_nodes(state: dict, cell_id: str, snap: Snapshot) -> list:
 
 
 # --- loudness limiter --------------------------------------------------------------------------
-# A lookahead peak limiter after a hub's equaliser (output devices only: the Virtual Speaker and
-# custom conduits), so what plays never goes above a ceiling in *estimated* dB SPL; the daemon
-# turns that into a level in dBFS from each output's volume and its calibration (the Headphone
-# Level widget's, conduit_hearing.py) and follows the volume live.
+# A lookahead peak limiter on anything: a box (after its equaliser) or one app / device (spliced
+# between it and its links -- on what it plays, or for an output, on what goes into it).  A
+# "target" is a box name or a cell id.
+#   - what you *hear* (everything but the mic side): the ceiling is in estimated dB SPL; the
+#     daemon turns it into a level in dBFS from the volume and calibration (the Headphone Level
+#     widget's, conduit_hearing.py) of each output the audio ends up in, and follows the volume
+#   - the mic side (the mic box and its apps / devices): what others hear, so a plain digital
+#     peak ceiling in dBFS (keeps shouting from blowing out a call)
 LIMITER_MIN_DB, LIMITER_MAX_DB, LIMITER_DEFAULT_DB = 60.0, 110.0, 85.0
 LIMITER_PRESETS = (75.0, 80.0, 85.0, 90.0, 95.0, 100.0)
+LIMITER_PEAK_MIN, LIMITER_PEAK_MAX, LIMITER_PEAK_DEFAULT = -40.0, 0.0, -6.0
+LIMITER_PEAK_PRESETS = (-1.0, -3.0, -6.0, -10.0, -15.0, -20.0)
+
+
+def _num(v, default):
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else default
 
 
 def norm_limiter(v) -> dict:
     v = v if isinstance(v, dict) else {}
-    db = v.get("db")
-    db = float(db) if isinstance(db, (int, float)) and not isinstance(db, bool) else LIMITER_DEFAULT_DB
-    return {"enabled": bool(v.get("enabled", False)), "db": max(LIMITER_MIN_DB, min(LIMITER_MAX_DB, db))}
+    return {"enabled": bool(v.get("enabled", False)),
+            "db": max(LIMITER_MIN_DB, min(LIMITER_MAX_DB, _num(v.get("db"), LIMITER_DEFAULT_DB))),
+            "peak": max(LIMITER_PEAK_MIN, min(LIMITER_PEAK_MAX, _num(v.get("peak"), LIMITER_PEAK_DEFAULT)))}
 
 
-def limiter_supported(box: str) -> bool:
-    return box != "mic"
+def _limiter_holder(state: dict, target: str):
+    """The dict a target's "limiter" lives in: its hub's, or the cell's."""
+    if target in all_boxes(state):
+        return hub_config(state, target) or None
+    return cell_by_id(state, target)
 
 
-def limiter_settings(state: dict, box: str) -> dict:
-    if not limiter_supported(box):
-        return norm_limiter(None)
-    return norm_limiter((hub_config(state, box) or {}).get("limiter"))
+def limiter_supported(target: str, state: dict | None = None) -> bool:
+    """Every box and every app / device; not the hub stand-ins or noise suppression cells
+    (their box's limiter covers them)."""
+    if is_hub(target) or target.startswith("ns:"):
+        return False
+    return state is None or _limiter_holder(state, target) is not None
 
 
-def limiter_on(state: dict, box: str) -> bool:
-    return limiter_settings(state, box)["enabled"] and bool(hub_config(state, box))
+def limiter_mode(state: dict, target: str) -> str:
+    """'peak' (dBFS) on the mic side, 'spl' (estimated dB SPL) for everything you hear."""
+    if target == "mic":
+        return "peak"
+    cell = cell_by_id(state, target) if target not in all_boxes(state) else None
+    return "peak" if cell is not None and cell.get("box") == "mic" else "spl"
 
 
-def set_limiter(state: dict, box: str, enabled=None, db=None) -> None:
-    hub = hub_config(state, box)
-    if not hub or not limiter_supported(box):
+def limiter_settings(state: dict, target: str) -> dict:
+    holder = _limiter_holder(state, target)
+    return norm_limiter((holder or {}).get("limiter"))
+
+
+def limiter_on(state: dict, target: str) -> bool:
+    return limiter_supported(target) and _limiter_holder(state, target) is not None \
+        and limiter_settings(state, target)["enabled"]
+
+
+def limiter_level(state: dict, target: str) -> float:
+    """The level set: dB SPL ('spl') or dBFS ('peak')."""
+    lim = limiter_settings(state, target)
+    return lim["peak"] if limiter_mode(state, target) == "peak" else lim["db"]
+
+
+def limiter_label(state: dict, target: str) -> str:
+    v = limiter_level(state, target)
+    return f"{v:g} dBFS" if limiter_mode(state, target) == "peak" else f"{v:g} dB"
+
+
+def set_limiter(state: dict, target: str, enabled=None, db=None, peak=None, level=None) -> None:
+    """`level` sets whichever the target uses (dB SPL or dBFS peak)."""
+    holder = _limiter_holder(state, target)
+    if holder is None or not limiter_supported(target):
         return
-    lim = norm_limiter(hub.get("limiter"))
+    if level is not None:
+        if limiter_mode(state, target) == "peak":
+            peak = level
+        else:
+            db = level
+    lim = norm_limiter(holder.get("limiter"))
     if enabled is not None:
         lim["enabled"] = bool(enabled)
     if db is not None:
         lim["db"] = norm_limiter({"db": float(db)})["db"]
-    hub["limiter"] = lim
+    if peak is not None:
+        lim["peak"] = norm_limiter({"peak": float(peak)})["peak"]
+    holder["limiter"] = lim
 
 
-def limiter_names(box: str):
-    safe = box.replace(".", "_")
+def limiter_targets(state: dict) -> list:
+    """Every target with its limiter on: boxes first, then apps / devices."""
+    return ([b for b in all_boxes(state) if limiter_on(state, b)]
+            + [c["id"] for c in state["cells"] if limiter_on(state, c["id"])])
+
+
+def limiter_names(target: str):
+    safe = "".join(ch if ch.isalnum() else "_" for ch in target)
     return f"{LIMITER_NODE_PREFIX}{safe}_in", f"{LIMITER_NODE_PREFIX}{safe}_out"
 
 
-def limiter_nodes(state: dict, box: str, snap: Snapshot):
-    """(in node, out node) of a box's running limiter, or (None, None)."""
-    if not limiter_on(state, box):
+def limiter_nodes(state: dict, target: str, snap: Snapshot):
+    """(in node, out node) of a target's running limiter, or (None, None)."""
+    if not limiter_on(state, target):
         return None, None
-    a, b = limiter_names(box)
+    a, b = limiter_names(target)
     return snap.by_name.get(a), snap.by_name.get(b)
+
+
+def cell_limiter_side(state: dict, cell_id: str) -> str:
+    """Where an app / device's limiter sits: on what it plays ("out") if it feeds anything,
+    otherwise (an output) on what goes into it ("in")."""
+    return "out" if any(l["src"] == cell_id for l in state["links"]) else "in"
 
 
 def hub_base_node(state: dict, box: str, snap: Snapshot):
@@ -1451,11 +1513,10 @@ def compute_plan(state: dict, snap: Snapshot) -> Plan:
         if ein is not None:
             add_internal(base, ein)
             out = eout
-        if box != "mic":
-            lin, lout = limiter_nodes(state, box, snap)
-            if lin is not None and lout is not None:
-                add_internal(out, lin)
-                out = lout
+        lin, lout = limiter_nodes(state, box, snap)
+        if lin is not None and lout is not None:
+            add_internal(out, lin)
+            out = lout
         if box == "mic":
             plan.mic_default = out
         ns_out = None
@@ -1473,10 +1534,37 @@ def compute_plan(state: dict, snap: Snapshot) -> Plan:
         if c and c.get("as_microphone"):
             add_internal(ns_out or out, snap.by_name.get(custom_mic_node_name(c["id"])))
 
+    # -- per app / device limiters: spliced between the cell and its links
+    cell_limits = {}                 # cell id -> (side, limiter in, limiter out, the cell's nodes)
+    for c in state["cells"]:
+        lin, lout = limiter_nodes(state, c["id"], snap)
+        if lin is None or lout is None:
+            continue
+        side = cell_limiter_side(state, c["id"])
+        nodes = [n for n in cell_nodes(state, c["id"], side, snap) if n.id not in plan.blocked_nodes]
+        cell_limits[c["id"]] = (side, lin, lout, nodes)
+        for n in nodes:
+            if side == "out":
+                add_internal(n, lin)            # what it plays -> the limiter -> its links
+            else:
+                add_internal(lout, n)           # its links -> the limiter -> the output
+
     # -- configured links
     for l in state["links"]:
         srcs = [n for n in cell_nodes(state, l["src"], "out", snap) if n.id not in plan.blocked_nodes]
         dsts = [n for n in cell_nodes(state, l["dst"], "in", snap) if n.id not in plan.blocked_nodes]
+        bypass = []                  # direct links a limiter replaced (WirePlumber may re-make them)
+        lim = cell_limits.get(l["src"])
+        if lim is not None and lim[0] == "out":
+            bypass += [(s, d) for s in srcs for d in dsts]
+            srcs = [lim[2]]
+        lim = cell_limits.get(l["dst"])
+        if lim is not None and lim[0] == "in":
+            bypass += [(s, d) for s in srcs for d in dsts]
+            dsts = [lim[1]]
+        for s, d in bypass:
+            if s.id != d.id:
+                plan.managed_pairs.add((s.id, d.id))
         if l.get("blocked"):
             for s in srcs:
                 for d in dsts:

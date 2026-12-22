@@ -432,35 +432,71 @@ def hearing_settings():
     return _hearing_cache["settings"]
 
 
-def limiter_ceiling(state, box, snap, settings=None):
-    """The peak level (dBFS) a box's limiter holds its output to: for every output it plays
-    into, the level that comes out of that device at the ceiling's estimated dB SPL (its
-    volume and calibration); the quietest of those wins.  Before it's linked to any (just
-    started) every real output counts, so it never starts unlimited."""
-    settings = settings or hearing_settings()
-    target = core.limiter_settings(state, box)["db"]
+HARDWARE_OUTPUT_PREFIXES = ("alsa_output", "bluez_output", "bluez5", "api.alsa", "v4l2_output")
+
+
+def _is_hardware_output(n):
+    """A real output (what reaches ears) -- not one of ours, not another app's virtual sink."""
+    return not n.is_ours and n.media_class.startswith("Audio/Sink") and n.name.startswith(HARDWARE_OUTPUT_PREFIXES)
+
+
+def outputs_reached(snap, starts, max_hops=8):
+    """Hardware outputs audio from `starts` ends up in, following live links through Conduit's
+    own nodes (virtual devices, equalisers, limiters, gain stages) -- e.g. an app's limiter ->
+    the Virtual Speaker -> its limiter -> your headphones."""
     pt = snap.port_owner
-    lin, lout = core.limiter_nodes(state, box, snap)
-    _ein, eout = core.eq_nodes(state, box, snap)
+    outs_of = {}
+    for o, i in snap.links:
+        outs_of.setdefault(pt.get(o), set()).add(pt.get(i))
+    seen, frontier, found = set(), [n.id for n in starts if n is not None], {}
+    for _ in range(max_hops):
+        nxt = []
+        for nid in frontier:
+            if nid in seen:
+                continue
+            seen.add(nid)
+            for d in outs_of.get(nid, ()):
+                n = snap.nodes.get(d)
+                if n is None:
+                    continue
+                if _is_hardware_output(n):
+                    found[n.id] = n
+                elif n.is_ours:
+                    nxt.append(d)
+        frontier = nxt
+    return list(found.values())
+
+
+def limiter_ceiling(state, target, snap, settings=None):
+    """The peak level (dBFS) a target's limiter holds its output to.
+
+    - the mic side: the peak level set, as is
+    - everything you hear: for every output the audio ends up in, the level that plays there
+      at the ceiling's estimated dB SPL (that output's volume and calibration); the quietest
+      wins.  Before it reaches any (just started, nothing linked yet) every real output
+      counts, so it never starts unlimited."""
+    lim = core.limiter_settings(state, target)
+    if core.limiter_mode(state, target) == "peak":
+        return max(LIMITER_CEILING_MIN, min(0.0, lim["peak"]))
+    settings = settings or hearing_settings()
+    lin, lout = core.limiter_nodes(state, target, snap)
+    if target in core.all_boxes(state):
+        _ein, eout = core.eq_nodes(state, target, snap)
+        starts = [lout or eout or core.hub_base_node(state, target, snap)]
+    else:
+        starts = [lout] if lout is not None else core.cell_nodes(state, target, "out", snap)
+        if lin is not None and core.cell_limiter_side(state, target) == "in":
+            starts = [lout]
+        elif not starts:
+            starts = core.cell_nodes(state, target, "in", snap)
+    reached = outputs_reached(snap, starts)
+    hardware = [n for n in snap.nodes.values() if _is_hardware_output(n)]
     best = None
-    # real outputs (what reaches ears) -- not other apps' virtual sinks
-    hardware = [n for n in snap.nodes.values() if not n.is_ours and n.media_class.startswith("Audio/Sink")
-                and n.name.startswith(("alsa_output", "bluez_output", "bluez5", "api.alsa", "v4l2_output"))]
-    candidates = []
-    for src in (lout, eout, core.hub_base_node(state, box, snap)):
-        if src is None:
-            continue
-        outs = {p for p, _ch in src.output_ports}
-        fed = {pt.get(i) for o, i in snap.links if o in outs}
-        candidates = [n for n in hardware if n.id in fed]
-        if candidates:
-            break
-    # not linked to an output yet (just started): assume the strictest one, never none
-    for n in candidates or hardware:
+    for n in reached or hardware:
         if n.mute:
             continue
         vol = (n.volume if n.volume is not None else 1.0) ** 3
-        c = conduit_hearing.limiter_ceiling_dbfs(target, conduit_hearing.calibration(settings, n.name), vol)
+        c = conduit_hearing.limiter_ceiling_dbfs(lim["db"], conduit_hearing.calibration(settings, n.name), vol)
         best = c if best is None else min(best, c)
     return 0.0 if best is None else max(LIMITER_CEILING_MIN, best)
 
@@ -468,27 +504,43 @@ def limiter_ceiling(state, box, snap, settings=None):
 def sync_limiters(state, snap, helpers):
     """Follow each output's volume live: the ceiling is pushed into the running limiter
     (pw-cli set-param, no restart) whenever it moves by more than 0.1 dB."""
-    for box in core.all_boxes(state):
-        if not core.limiter_on(state, box):
-            continue
-        key = f"limit:{box}"
-        want = limiter_ceiling(state, box, snap)
-        helpers.limit_want[box] = want
+    for target in core.limiter_targets(state):
+        key = f"limit:{target}"
+        want = limiter_ceiling(state, target, snap)
+        helpers.limit_want[target] = want
         if key not in helpers.procs:
             continue
         have = helpers.pushed.get(key, helpers.baked.get(key))
         if have is not None and abs(have - want) < 0.1:
             continue
-        node = snap.by_name.get(core.limiter_names(box)[0])
+        node = snap.by_name.get(core.limiter_names(target)[0])
         if node is None:
             continue
         params = " ".join(f'"{k}" {v:.6f}' for k, v in limiter_controls(want).items())
         r = run(["pw-cli", "set-param", str(node.id), "Props", f"{{ params = [ {params} ] }}"])
         if r.returncode != 0:
-            log(f"limiter {box!r}: setting the ceiling failed: {r.stderr.strip()}")
+            log(f"limiter {target!r}: setting the ceiling failed: {r.stderr.strip()}")
         else:
-            log(f"limiter {box!r}: ceiling {core.limiter_settings(state, box)['db']:.0f} dB -> peaks at {want:.1f} dBFS")
+            log(f"limiter {target!r}: {core.limiter_label(state, target)} -> peaks at {want:.1f} dBFS")
         helpers.pushed[key] = want
+
+
+def _ensure_limiter(state, helpers, wanted, target, desc):
+    key = f"limit:{target}"
+    if not _LIMITER_LADSPA_PATH:
+        if key not in _warned_limiter:
+            _warned_limiter.add(key)
+            log("can't start the loudness limiter -- CONDUIT_LIMITER_LADSPA_PATH isn't set (rebuilt?)")
+        return
+    wanted.add(key)
+
+    def make_limiter(target=target, desc=desc, key=key):
+        c = helpers.limit_want.get(target, 0.0)
+        helpers.baked[key] = c
+        helpers.pushed.pop(key, None)
+        in_name, out_name = core.limiter_names(target)
+        return _limiter_config(in_name, out_name, desc, c)
+    helpers.ensure(key, "limiter", make_limiter)
 
 
 def _webrtc_config(in_name, out_name, description):
@@ -696,27 +748,16 @@ def sync_helpers(state, helpers):
                 return _webrtc_config(in_name, out_name, desc)
             helpers.ensure(key, f"{method}:{model}" if model else method, make)
         if core.limiter_on(state, box):
-            key = f"limit:{box}"
-            if not _LIMITER_LADSPA_PATH:
-                if key not in _warned_limiter:
-                    _warned_limiter.add(key)
-                    log("can't start the loudness limiter -- CONDUIT_LIMITER_LADSPA_PATH isn't set (rebuilt?)")
-            else:
-                wanted.add(key)
-
-                def make_limiter(box=box, desc=desc, key=key):
-                    c = helpers.limit_want.get(box, 0.0)
-                    helpers.baked[key] = c
-                    helpers.pushed.pop(key, None)
-                    in_name, out_name = core.limiter_names(box)
-                    return _limiter_config(in_name, out_name, desc, c)
-                helpers.ensure(key, "limiter", make_limiter)
+            _ensure_limiter(state, helpers, wanted, box, desc)
         if core.eq_enabled(state, box):
             eq = core.eq_config(state, box)
             key = f"eq:{box}"
             wanted.add(key)
             helpers.ensure(key, conduit_eq.structure(eq),
                            lambda box=box, desc=desc, eq=eq: conduit_eq.config_text(box, desc, eq, _PREREQ_MODULES))
+    for c in state["cells"]:                  # per app / device limiters
+        if core.limiter_on(state, c["id"]):
+            _ensure_limiter(state, helpers, wanted, c["id"], c["label"])
     helpers.keep_only(wanted)
 
 

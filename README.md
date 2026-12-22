@@ -614,7 +614,17 @@ conduit-hearing set notify off
 **Loudness Limit** (the **Limit** button in a box's header -- Graphical and List tabs -- or
 right-click > *Loudness Limit*, or the widget's *Reduce Loud Audio*). The button opens a small
 panel: drag the slider (it applies while you drag, so you can set it by ear), - / + for 1 dB
-steps, or a preset; scroll on the button to nudge it 1 dB. What it does: a lookahead peak limiter (swh-plugins' Fast Lookahead
+steps, or a preset; scroll on the button to nudge it 1 dB.
+
+**On anything:** every box (Virtual Speaker, Virtual Mic, custom conduits) and every app or
+device -- right-click it in the graph > *Loudness Limit*, or the **Lim** button on its row in
+the List tab. On an app it limits what that app plays (just Discord, just a game); on an
+output (your headphones) what goes into it. What you hear is set in estimated dB (the ceiling
+follows the volume of whichever outputs the audio actually reaches, through the Virtual
+Speaker and anything else); on the **mic side** it's a plain digital peak level in dBFS
+(-1 to -20 presets), so shouting or a loud bang can't blow out the people you're talking to.
+
+What it does: a lookahead peak limiter (swh-plugins' Fast Lookahead
 Limiter, 5 ms) spliced in after the device's equaliser, so **sudden loud sounds are caught
 before they play**, not turned down after. You set the ceiling in the same estimated dB as
 the widget (presets 75-100, or Custom); the daemon works out the matching digital level from

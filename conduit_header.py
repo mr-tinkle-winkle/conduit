@@ -191,9 +191,9 @@ class BoxHeader(QWidget):
 
         # the Loudness Limit (output devices: not the mic), in both the graph and the list editor
         self.limit = kit.CustomButton("Limit")
-        self.limit.setToolTip("Loudness Limit: hold loud sounds down so nothing plays above a level you pick\n"
-                              "(estimated dB, from each output's volume and calibration).\n"
-                              "Click to set it; scroll here to nudge it 1 dB.")
+        self.limit.setToolTip("Loudness Limit: hold loud sounds down so nothing goes above a level you pick\n"
+                              "(what you hear: estimated dB from each output's volume and calibration;\n"
+                              "the mic: a peak level). Click to set it; scroll here to nudge it 1 dB.")
         self.limit.clicked.connect(self._limit_panel)
         self.limit.installEventFilter(self)
         self.limit.setVisible(core.limiter_supported(box))
@@ -264,7 +264,7 @@ class BoxHeader(QWidget):
         self.ns.setText(dlg.noise_suppression_button_text(core.ns_method(self.c.state, self.box)))
         self.eq.setText("EQ ●" if core.eq_enabled(self.c.state, self.box) else "EQ")
         lim = core.limiter_settings(self.c.state, self.box)
-        self.limit.setText(f"Limit {lim['db']:g} dB ●" if lim["enabled"] else "Limit")
+        self.limit.setText(f"Limit {core.limiter_label(self.c.state, self.box)} ●" if lim["enabled"] else "Limit")
         self.state_label.setText("" if core.box_enabled(self.c.state, self.box) else "disabled")
         for w in (self.vol, self.mute, self.ns, self.sb) + ((self.as_speaker, self.as_mic) if self.is_custom else ()):
             w.blockSignals(False)
