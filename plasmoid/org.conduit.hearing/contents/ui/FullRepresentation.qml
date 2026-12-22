@@ -256,6 +256,48 @@ Item {
                 }
                 Timer { id: limCommit; interval: 150; onTriggered: { root.set(["limiter-db", Math.round(limSlider.value)]); limHold.restart() } }
             }
+            // elastic: squeezed above the level instead of cut off (louder stays louder, much less so)
+            RowLayout {
+                visible: limSwitch.checked
+                Layout.fillWidth: true
+                PC3.CheckBox {
+                    id: elasticBox
+                    text: i18n("Elastic")
+                    onToggled: { root.set(["limiter-style", checked ? "elastic" : "hard"]); elHold.restart() }
+                }
+                Binding {
+                    target: elasticBox; property: "checked"; value: limBox.lim.style === "elastic"
+                    when: !elHold.running
+                    restoreMode: Binding.RestoreNone
+                }
+                Timer { id: elHold; interval: 1500 }
+                PC3.ComboBox {
+                    id: ratioBox
+                    visible: elasticBox.checked
+                    readonly property var ratios: [1.5, 2, 3, 4]
+                    model: [i18n("Gentle (1.5:1)"), i18n("Medium (2:1)"), i18n("Firm (3:1)"), i18n("Strong (4:1)")]
+                    currentIndex: {
+                        const r = limBox.lim.ratio || 2
+                        let best = 0
+                        for (let k = 1; k < ratios.length; k++)
+                            if (Math.abs(ratios[k] - r) < Math.abs(ratios[best] - r)) best = k
+                        return best
+                    }
+                    onActivated: (i) => root.set(["limiter-ratio", ratios[i]])
+                }
+                PC3.Label {
+                    visible: elasticBox.checked
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                    opacity: 0.7
+                    font.pixelSize: gu * 0.75
+                    text: {
+                        const L = Math.round(limSlider.value), r = ratioBox.ratios[ratioBox.currentIndex]
+                        const f = (x) => Math.round((L + (x - L) / r) * 10) / 10
+                        return (L + 10) + "→" + f(L + 10) + " · " + (L + 20) + "→" + f(L + 20) + " dB"
+                    }
+                }
+            }
         }
 
         Rectangle { visible: root.running; Layout.fillWidth: true; height: 1; color: Kirigami.Theme.textColor; opacity: 0.15 }

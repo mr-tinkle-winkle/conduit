@@ -331,6 +331,13 @@ wheel(hdr.limit, 120); wheel(hdr.limit, 120); QTest.qWait(100)
 check(core.load_state()["speaker"]["limiter"]["db"] == 82.0 and lp.slider.value() == 82,
       "scrolling on the Limit button nudges it, and the open panel follows")
 check(hdr.limit.text() == "Limit 82 dB ●", "the button shows it")
+lp.elastic_btn.click(); QTest.qWait(250)
+check(core.load_state()["speaker"]["limiter"]["style"] == "elastic" and "→" in lp.mapping.text(),
+      f"Elastic: squeezed above the level, the mapping shown ({lp.mapping.text()})")
+lp.ratio.setValue(30); QTest.qWait(250)
+check(core.load_state()["speaker"]["limiter"]["ratio"] == 3.0 and lp.ratio_lab.text() == "3:1", "elasticity slider")
+lp.hard_btn.click(); QTest.qWait(250)
+check(core.load_state()["speaker"]["limiter"]["style"] == "hard", "back to a hard limit")
 lp.on.setChecked(False); QTest.qWait(250)
 check({k: core.load_state()["speaker"]["limiter"][k] for k in ("enabled", "db")} == {"enabled": False, "db": 82.0}, "off keeps the level")
 lp.grab().save(str(d / "limit_panel.png"))

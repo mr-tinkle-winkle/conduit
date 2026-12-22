@@ -50,6 +50,7 @@ from __future__ import annotations
 import atexit
 import collections
 import json
+import math
 import os
 import subprocess
 import sys
@@ -88,6 +89,8 @@ _DPDFNET_DEFAULT_MODEL = os.environ.get("CONDUIT_DPDFNET_MODEL", "dpdfnet2")
 _DPDFNET_SCRIPT = Path(__file__).resolve().parent / "conduit_dpdfnet.py"
 # the loudness limiter: swh-plugins' Fast Lookahead Limiter (nixpkgs' ladspaPlugins)
 _LIMITER_LADSPA_PATH = os.environ.get("CONDUIT_LIMITER_LADSPA_PATH")
+# the elastic style: swh-plugins' SC4 stereo compressor (same package)
+_COMPRESSOR_LADSPA_PATH = os.environ.get("CONDUIT_COMPRESSOR_LADSPA_PATH")
 _HELPER_CONFIG_DIR = Path(tempfile.gettempdir()) / "conduit-helpers"
 MASTER_CACHE_FILE_NAME = ".master_cache.json"
 VOLUME_MEMORY_FILE_NAME = ".volume_memory.json"
@@ -285,7 +288,7 @@ def capabilities() -> dict:
             "deepfilter_model": core.ns_default_model("deepfilter", {"deepfilter_model": _DEEPFILTER_DEFAULT_MODEL}),
             "dpdfnet": bool(_DPDFNET_PYTHON),
             "dpdfnet_model": core.ns_default_model("dpdfnet", {"dpdfnet_model": _DPDFNET_DEFAULT_MODEL}),
-            "webrtc": True, "limiter": bool(_LIMITER_LADSPA_PATH)}
+            "webrtc": True, "limiter": bool(_LIMITER_LADSPA_PATH), "elastic": bool(_COMPRESSOR_LADSPA_PATH)}
 
 
 def write_capabilities() -> None:
@@ -367,6 +370,83 @@ def limiter_controls(ceiling_dbfs: float) -> dict:
     g = lambda db: 10.0 ** (db / 20.0)      # noqa: E731
     return {"pre_l:Gain 1": g(gp), "pre_r:Gain 1": g(gp), "lim:Input gain (dB)": gi, "lim:Limit (dB)": lm,
             "post_l:Gain 1": g(go), "post_r:Gain 1": g(go)}
+
+
+SC4_THRESHOLD_MIN = -30.0          # SC4's "Threshold level (dB)" goes from -30 to 0
+SINE_RMS_DB = 10.0 * math.log10(0.5)  # -3.01: a sine's RMS below its peak (the levels' reference)
+
+
+def elastic_controls(ceiling_dbfs: float, ratio: float) -> dict:
+    """SC4 at the level (RMS, like the Headphone Level widget measures: a sine peaking at the
+    ceiling sits right at the threshold), `ratio`:1 above it, quieter audio untouched.  Below
+    SC4's -30 dB threshold the signal is lifted into it and dropped after (pre1 + pre2 -> comp ->
+    post, the pre gains summing to minus the post one)."""
+    t = max(LIMITER_CEILING_MIN, min(0.0, float(ceiling_dbfs))) + SINE_RMS_DB
+    thr, lift = (t, 0.0) if t >= SC4_THRESHOLD_MIN else (SC4_THRESHOLD_MIN, SC4_THRESHOLD_MIN - t)
+    p1 = min(LIMITER_GAIN_MAX_DB, lift)
+    p2 = lift - p1
+    g = lambda db: 10.0 ** (db / 20.0)      # noqa: E731
+    r = max(1.0, min(20.0, float(ratio)))
+    return {"pre1_l:Gain 1": g(p1), "pre1_r:Gain 1": g(p1), "pre2_l:Gain 1": g(p2), "pre2_r:Gain 1": g(p2),
+            "comp:Threshold level (dB)": thr, "comp:Ratio (1:n)": r,
+            "post_l:Gain 1": g(-lift), "post_r:Gain 1": g(-lift)}
+
+
+def controls_for(style, ceiling_dbfs, ratio):
+    return elastic_controls(ceiling_dbfs, ratio) if style == "elastic" else limiter_controls(ceiling_dbfs)
+
+
+def _elastic_config(in_name, out_name, description, ceiling_dbfs=0.0, ratio=2.0):
+    description = sanitize_description(description)
+    ctl = elastic_controls(ceiling_dbfs, ratio)
+    mixer = lambda n: (f'{{ type = builtin name = {n} label = mixer '         # noqa: E731
+                       f'control = {{ "Gain 1" = {ctl[n + ":Gain 1"]:.6f} }} }}')
+    return f"""
+context.modules = [
+{_PREREQ_MODULES}    {{ name = libpipewire-module-filter-chain
+        args = {{
+            node.description = "Conduit Loudness Limit (elastic) - {description}"
+            filter.graph = {{
+                nodes = [
+                    {mixer("pre1_l")}
+                    {mixer("pre1_r")}
+                    {mixer("pre2_l")}
+                    {mixer("pre2_r")}
+                    {{
+                        type = ladspa
+                        name = comp
+                        plugin = "{_COMPRESSOR_LADSPA_PATH}"
+                        label = sc4
+                        control = {{ "RMS/peak" = 0.0 "Attack time (ms)" = 5.0 "Release time (ms)" = 150.0 "Threshold level (dB)" = {ctl["comp:Threshold level (dB)"]:.3f} "Ratio (1:n)" = {ctl["comp:Ratio (1:n)"]:.3f} "Knee radius (dB)" = 3.0 "Makeup gain (dB)" = 0.0 }}
+                    }}
+                    {mixer("post_l")}
+                    {mixer("post_r")}
+                ]
+                links = [
+                    {{ output = "pre1_l:Out" input = "pre2_l:In 1" }}
+                    {{ output = "pre1_r:Out" input = "pre2_r:In 1" }}
+                    {{ output = "pre2_l:Out" input = "comp:Left input" }}
+                    {{ output = "pre2_r:Out" input = "comp:Right input" }}
+                    {{ output = "comp:Left output" input = "post_l:In 1" }}
+                    {{ output = "comp:Right output" input = "post_r:In 1" }}
+                ]
+                inputs = [ "pre1_l:In 1" "pre1_r:In 1" ]
+                outputs = [ "post_l:Out" "post_r:Out" ]
+            }}
+            capture.props = {{
+                node.name = "{in_name}"
+                media.class = Audio/Sink
+                audio.position = [ FL FR ]
+            }}
+            playback.props = {{
+                node.name = "{out_name}"
+                media.class = Audio/Source
+                audio.position = [ FL FR ]
+            }}
+        }}
+    }}
+]
+"""
 
 
 def _limiter_config(in_name, out_name, description, ceiling_dbfs=0.0):
@@ -506,23 +586,36 @@ def sync_limiters(state, snap, helpers):
     (pw-cli set-param, no restart) whenever it moves by more than 0.1 dB."""
     for target in core.limiter_targets(state):
         key = f"limit:{target}"
-        want = limiter_ceiling(state, target, snap)
+        ceiling = limiter_ceiling(state, target, snap)
+        style = limiter_style(state, target)
+        want = (ceiling, core.limiter_settings(state, target)["ratio"] if style == "elastic" else 0.0)
         helpers.limit_want[target] = want
         if key not in helpers.procs:
             continue
         have = helpers.pushed.get(key, helpers.baked.get(key))
-        if have is not None and abs(have - want) < 0.1:
+        if have is not None and abs(have[0] - want[0]) < 0.1 and abs(have[1] - want[1]) < 1e-6:
             continue
         node = snap.by_name.get(core.limiter_names(target)[0])
         if node is None:
             continue
-        params = " ".join(f'"{k}" {v:.6f}' for k, v in limiter_controls(want).items())
+        params = " ".join(f'"{k}" {v:.6f}' for k, v in controls_for(style, *want).items())
         r = run(["pw-cli", "set-param", str(node.id), "Props", f"{{ params = [ {params} ] }}"])
         if r.returncode != 0:
             log(f"limiter {target!r}: setting the ceiling failed: {r.stderr.strip()}")
         else:
-            log(f"limiter {target!r}: {core.limiter_label(state, target)} -> peaks at {want:.1f} dBFS")
+            log(f"limiter {target!r}: {core.limiter_label(state, target)} -> {want[0]:.1f} dBFS")
         helpers.pushed[key] = want
+
+
+def limiter_style(state, target):
+    """The style that runs: elastic falls back to the hard limiter without SC4's plugin."""
+    style = core.limiter_settings(state, target)["style"]
+    if style == "elastic" and not _COMPRESSOR_LADSPA_PATH:
+        if "elastic" not in _warned_limiter:
+            _warned_limiter.add("elastic")
+            log("elastic loudness limits need CONDUIT_COMPRESSOR_LADSPA_PATH (rebuilt?) -- using a hard limit")
+        return "hard"
+    return style
 
 
 def _ensure_limiter(state, helpers, wanted, target, desc):
@@ -534,13 +627,17 @@ def _ensure_limiter(state, helpers, wanted, target, desc):
         return
     wanted.add(key)
 
-    def make_limiter(target=target, desc=desc, key=key):
-        c = helpers.limit_want.get(target, 0.0)
-        helpers.baked[key] = c
+    style = limiter_style(state, target)
+
+    def make_limiter(target=target, desc=desc, key=key, style=style):
+        c, ratio = helpers.limit_want.get(target, (0.0, 0.0))
+        helpers.baked[key] = (c, ratio)
         helpers.pushed.pop(key, None)
         in_name, out_name = core.limiter_names(target)
+        if style == "elastic":
+            return _elastic_config(in_name, out_name, desc, c, ratio or core.LIMITER_RATIO_DEFAULT)
         return _limiter_config(in_name, out_name, desc, c)
-    helpers.ensure(key, "limiter", make_limiter)
+    helpers.ensure(key, f"limiter:{style}", make_limiter)
 
 
 def _webrtc_config(in_name, out_name, description):

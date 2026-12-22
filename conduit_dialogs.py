@@ -253,6 +253,20 @@ def add_limiter_menu(menu, parent, controller, target):
         a.setChecked(lim["enabled"] and abs(level - v) < 1e-6)
         a.triggered.connect(lambda _=False, x=v: commit(enabled=True, level=x))
     sub.addSeparator()
+    el = sub.addAction("Elastic (louder stays louder)")
+    el.setCheckable(True)
+    el.setChecked(lim["style"] == "elastic")
+    el.setToolTip("Instead of a hard ceiling: above the level, sounds are squeezed rather than cut off\n"
+                  "-- " + core.elastic_examples(level, lim["ratio"], "dBFS" if peak else "dB"))
+    el.triggered.connect(lambda on: commit(enabled=True, style="elastic" if on else "hard"))
+    if lim["style"] == "elastic":
+        rs = sub.addMenu(f"Elasticity: {lim['ratio']:g}:1")
+        for r, name in core.LIMITER_RATIOS:
+            a = rs.addAction(f"{name} ({r:g}:1) — {core.elastic_examples(level, r, 'dBFS' if peak else 'dB')}")
+            a.setCheckable(True)
+            a.setChecked(abs(lim["ratio"] - r) < 1e-6)
+            a.triggered.connect(lambda _=False, x=r: commit(ratio=x))
+    sub.addSeparator()
     sub.addAction("Adjust…", lambda: QTimer.singleShot(0, lambda: _open_limit(parent, controller, target)))
     return sub
 

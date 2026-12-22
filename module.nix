@@ -65,6 +65,8 @@ let
   # The loudness limiter: swh-plugins' Fast Lookahead Limiter (5 ms lookahead), always
   # available -- it's only started for a device whose Loudness Limit is turned on.
   limiterLadspaPath = "${pkgs.ladspaPlugins}/lib/ladspa/fast_lookahead_limiter_1913.so";
+  # ...and its "elastic" style: the same package's SC4 compressor
+  compressorLadspaPath = "${pkgs.ladspaPlugins}/lib/ladspa/sc4_1882.so";
   # DPDFNet: no plugin exists, conduit_dpdfnet.py runs its ONNX model between pw-record and
   # pw-play, in this Python. The model (a few MB) is downloaded once at first use.
   dpCfg = cfg.noiseSuppression.dpdfnet;
@@ -270,6 +272,7 @@ in
           "PYTHONUNBUFFERED=1"
           "PYTHONDONTWRITEBYTECODE=1"
           "CONDUIT_LIMITER_LADSPA_PATH=${limiterLadspaPath}"
+          "CONDUIT_COMPRESSOR_LADSPA_PATH=${compressorLadspaPath}"
         ] ++ lib.optionals cfg.noiseSuppression.enable [
           "CONDUIT_RNNOISE_LADSPA_PATH=${rnnoiseLadspaPath}"
           "CONDUIT_DEEPFILTER_LADSPA_PATH=${deepfilterLadspaPath}"

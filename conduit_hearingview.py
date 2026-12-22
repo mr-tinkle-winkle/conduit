@@ -283,6 +283,19 @@ class HearingPanel(kit.ThemedDialog):
         srow.addWidget(self.lim, 1)
         srow.addWidget(self.lim_val)
         rv.addLayout(srow)
+        erow = QHBoxLayout()
+        self.elastic = kit.CustomCheckBox("Elastic")
+        self.elastic.setToolTip("Louder stays louder, just much less so: squeezed above the level instead of cut off")
+        self.elastic.toggled.connect(self._elastic_toggled)
+        self.ratio = kit.CustomComboBox()
+        for r, name in core.LIMITER_RATIOS:
+            self.ratio.addItem(f"{name} ({r:g}:1)", r)
+        self.ratio.activated.connect(self._ratio_picked)
+        self.mapping = dlg.dim_label("", wrap=False)
+        erow.addWidget(self.elastic)
+        erow.addWidget(self.ratio)
+        erow.addWidget(self.mapping, 1)
+        rv.addLayout(erow)
         self.lay.addWidget(self.reduce)
         self._lim_commit = QTimer(self)
         self._lim_commit.setSingleShot(True)
@@ -364,8 +377,29 @@ class HearingPanel(kit.ThemedDialog):
         self._loading = True
         self.lim_on.setChecked(lim["enabled"])
         self.lim.setValue(int(round(lim["db"])))
+        self.elastic.setChecked(lim["style"] == "elastic")
+        i = min(range(len(core.LIMITER_RATIOS)), key=lambda k: abs(core.LIMITER_RATIOS[k][0] - lim["ratio"]))
+        self.ratio.setCurrentIndex(i)
         self._loading = False
         self.lim_val.setText(f"{self.lim.value()} dB")
+        self._show_mapping()
+
+    def _show_mapping(self):
+        on = self.elastic.isChecked()
+        self.ratio.setVisible(on)
+        self.mapping.setText(core.elastic_examples(self.lim.value(), self.ratio.currentData() or 2.0) if on else "")
+
+    def _elastic_toggled(self, on):
+        self._show_mapping()
+        if self._loading:
+            return
+        core.set_limiter(self.c.state, "speaker", enabled=True, style="elastic" if on else "hard")
+        self._lim_commit.start()
+
+    def _ratio_picked(self, _i):
+        self._show_mapping()
+        core.set_limiter(self.c.state, "speaker", ratio=float(self.ratio.currentData()))
+        self._lim_commit.start()
 
     def _lim_toggled(self, on):
         if self._loading:
@@ -375,6 +409,7 @@ class HearingPanel(kit.ThemedDialog):
 
     def _lim_slid(self, v):
         self.lim_val.setText(f"{v} dB")
+        self._show_mapping()
         if self._loading:
             return
         if not self.lim_on.isChecked():            # setting a level means you want it on
@@ -547,6 +582,18 @@ class TrayHearing:
             x.triggered.connect(lambda _=False, d=db: self._limit(enabled=True, db=d))
         sub.addSeparator()
         sub.addAction("Adjust…", self._adjust)
+        el = menu.addAction("Elastic (louder stays louder)")
+        el.setCheckable(True)
+        el.setChecked(lim["style"] == "elastic")
+        el.setToolTip(core.elastic_examples(lim["db"], lim["ratio"]))
+        el.toggled.connect(lambda on: self._limit(enabled=True, style="elastic" if on else "hard"))
+        if lim["style"] == "elastic":
+            rs = menu.addMenu(f"Elasticity: {lim['ratio']:g}:1")
+            for r, name in core.LIMITER_RATIOS:
+                x = rs.addAction(f"{name} ({r:g}:1) — {core.elastic_examples(lim['db'], r)}")
+                x.setCheckable(True)
+                x.setChecked(abs(lim["ratio"] - r) < 1e-6)
+                x.triggered.connect(lambda _=False, rr=r: self._limit(ratio=rr))
 
         if st.get("running") and st.get("devices"):
             dm = menu.addMenu("Devices and Calibration")

@@ -624,6 +624,15 @@ follows the volume of whichever outputs the audio actually reaches, through the 
 Speaker and anything else); on the **mic side** it's a plain digital peak level in dBFS
 (-1 to -20 presets), so shouting or a loud bang can't blow out the people you're talking to.
 
+**Hard or elastic.** *Hard limit*: nothing goes above the level. *Elastic*: quieter audio is
+untouched, and above the level sounds are squeezed instead of cut off -- every extra dB comes
+out as 1/ratio of a dB, so louder stays louder, just much less so. At 85 dB, 2:1 (Medium)
+gives 95 -> 90, 105 -> 95, 115 -> 100; Gentle 1.5:1, Firm 3:1, Strong 4:1, or any ratio
+on the panel's slider (it shows your mapping as you drag). It's swh-plugins' SC4 compressor
+measuring loudness (RMS) the way the Headphone Level widget does, so its level means the same
+thing; the widget, the tray menu and `conduit-hearing set limiter-style elastic` /
+`limiter-ratio 2` have it too.
+
 What it does: a lookahead peak limiter (swh-plugins' Fast Lookahead
 Limiter, 5 ms) spliced in after the device's equaliser, so **sudden loud sounds are caught
 before they play**, not turned down after. You set the ceiling in the same estimated dB as

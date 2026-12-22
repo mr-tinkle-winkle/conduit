@@ -1227,6 +1227,12 @@ LIMITER_MIN_DB, LIMITER_MAX_DB, LIMITER_DEFAULT_DB = 60.0, 110.0, 85.0
 LIMITER_PRESETS = (75.0, 80.0, 85.0, 90.0, 95.0, 100.0)
 LIMITER_PEAK_MIN, LIMITER_PEAK_MAX, LIMITER_PEAK_DEFAULT = -40.0, 0.0, -6.0
 LIMITER_PEAK_PRESETS = (-1.0, -3.0, -6.0, -10.0, -15.0, -20.0)
+# "elastic": instead of a hard ceiling, a compressor at the level -- quieter audio untouched,
+# above it every extra dB comes out as 1/ratio dB, so louder stays louder but not by much
+# (2:1 at 85 dB: 95 -> 90, 105 -> 95, 115 -> 100)
+LIMITER_STYLES = ("hard", "elastic")
+LIMITER_RATIO_MIN, LIMITER_RATIO_MAX, LIMITER_RATIO_DEFAULT = 1.2, 10.0, 2.0
+LIMITER_RATIOS = ((1.5, "Gentle"), (2.0, "Medium"), (3.0, "Firm"), (4.0, "Strong"))
 
 
 def _num(v, default):
@@ -1237,7 +1243,10 @@ def norm_limiter(v) -> dict:
     v = v if isinstance(v, dict) else {}
     return {"enabled": bool(v.get("enabled", False)),
             "db": max(LIMITER_MIN_DB, min(LIMITER_MAX_DB, _num(v.get("db"), LIMITER_DEFAULT_DB))),
-            "peak": max(LIMITER_PEAK_MIN, min(LIMITER_PEAK_MAX, _num(v.get("peak"), LIMITER_PEAK_DEFAULT)))}
+            "peak": max(LIMITER_PEAK_MIN, min(LIMITER_PEAK_MAX, _num(v.get("peak"), LIMITER_PEAK_DEFAULT))),
+            "style": v.get("style") if v.get("style") in LIMITER_STYLES else "hard",
+            "ratio": round(max(LIMITER_RATIO_MIN, min(LIMITER_RATIO_MAX,
+                                                       _num(v.get("ratio"), LIMITER_RATIO_DEFAULT))), 2)}
 
 
 def _limiter_holder(state: dict, target: str):
@@ -1281,10 +1290,24 @@ def limiter_level(state: dict, target: str) -> float:
 
 def limiter_label(state: dict, target: str) -> str:
     v = limiter_level(state, target)
-    return f"{v:g} dBFS" if limiter_mode(state, target) == "peak" else f"{v:g} dB"
+    lab = f"{v:g} dBFS" if limiter_mode(state, target) == "peak" else f"{v:g} dB"
+    lim = limiter_settings(state, target)
+    return lab + (f" ~{lim['ratio']:g}:1" if lim["style"] == "elastic" else "")
 
 
-def set_limiter(state: dict, target: str, enabled=None, db=None, peak=None, level=None) -> None:
+def elastic_out(level: float, ratio: float, x: float) -> float:
+    """What a sound at `x` comes out at with an elastic limit at `level`, `ratio`:1."""
+    return x if x <= level else level + (x - level) / ratio
+
+
+def elastic_examples(level: float, ratio: float, unit: str = "dB") -> str:
+    """'95 -> 90 · 105 -> 95 · 115 -> 100' for the panel / menus."""
+    return " · ".join(f"{level + d:g} → {round(elastic_out(level, ratio, level + d), 1):g}"
+                      for d in (10, 20, 30)) + f" {unit}"
+
+
+def set_limiter(state: dict, target: str, enabled=None, db=None, peak=None, level=None, style=None,
+                ratio=None) -> None:
     """`level` sets whichever the target uses (dB SPL or dBFS peak)."""
     holder = _limiter_holder(state, target)
     if holder is None or not limiter_supported(target):
@@ -1301,6 +1324,10 @@ def set_limiter(state: dict, target: str, enabled=None, db=None, peak=None, leve
         lim["db"] = norm_limiter({"db": float(db)})["db"]
     if peak is not None:
         lim["peak"] = norm_limiter({"peak": float(peak)})["peak"]
+    if style is not None:
+        lim["style"] = norm_limiter({"style": style})["style"]
+    if ratio is not None:
+        lim["ratio"] = norm_limiter({"ratio": float(ratio)})["ratio"]
     holder["limiter"] = lim
 
 

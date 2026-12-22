@@ -178,6 +178,10 @@ def test_cli():
     raw = json.loads((d / "config" / "conduit" / "state.json").read_text())
     check(raw["speaker"]["limiter"] == {"enabled": True, "db": 92.0} and raw["speaker"]["volume"] == 1.0,
           "the limiter is Conduit's setting (state.json), the rest of the file kept")
+    h.main(["set", "limiter-style", "elastic"])
+    h.main(["set", "limiter-ratio", "3:1"])
+    ls = h.limiter_settings()
+    check(ls["style"] == "elastic" and ls["ratio"] == 3.0, "elastic style and ratio from the CLI (the widget's switch)")
     h.main(["set", "limiter-db", "500"])
     check(h.limiter_settings()["db"] == h.LIMITER_MAX_DB, "clamped to a sane range")
 

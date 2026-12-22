@@ -77,6 +77,36 @@ class LimitPanel(kit.ThemedDialog):
         presets.addStretch(1)
         self.lay.addLayout(presets)
 
+        # hard ceiling, or elastic: squeezed above the level instead of cut off
+        style = QHBoxLayout()
+        style.setSpacing(0)
+        self.hard_btn = kit.SegmentButton(None, "left", "  Hard limit  ")
+        self.elastic_btn = kit.SegmentButton(None, "right", "  Elastic  ")
+        for b in (self.hard_btn, self.elastic_btn):
+            b.setCheckable(True)
+            b.setMinimumHeight(28)
+        self.hard_btn.setToolTip("Nothing goes above the level")
+        self.elastic_btn.setToolTip("Louder stays louder, just much less so: above the level, every extra dB "
+                                    "comes out as 1/ratio of a dB")
+        self.hard_btn.clicked.connect(lambda: self._style("hard"))
+        self.elastic_btn.clicked.connect(lambda: self._style("elastic"))
+        style.addWidget(self.hard_btn)
+        style.addWidget(self.elastic_btn)
+        style.addSpacing(12)
+        self.ratio_lab = QLabel("")
+        self.ratio_lab.setMinimumWidth(44)
+        self.ratio = QSlider(Qt.Horizontal)
+        self.ratio.setRange(int(core.LIMITER_RATIO_MIN * 10), int(core.LIMITER_RATIO_MAX * 10))
+        self.ratio.setSingleStep(1)
+        self.ratio.setPageStep(5)
+        self.ratio.setToolTip("Elasticity: how much the part above the level is squeezed (2:1 = half as loud above it)")
+        self.ratio.valueChanged.connect(self._ratio_slid)
+        style.addWidget(self.ratio, 1)
+        style.addWidget(self.ratio_lab)
+        self.lay.addLayout(style)
+        self.mapping = dlg.dim_label("", wrap=False)
+        self.lay.addWidget(self.mapping)
+
         self.note = dlg.dim_label("")
         self.lay.addWidget(self.note)
 
@@ -95,24 +125,38 @@ class LimitPanel(kit.ThemedDialog):
         if not core.limiter_supported(self.box, self.c.state):
             self.close()
             return
-        if self.slider.isSliderDown() or self._commit.isActive():
+        if self.slider.isSliderDown() or self.ratio.isSliderDown() or self._commit.isActive():
             return                                 # don't yank the handle while you drag
         lim = core.limiter_settings(self.c.state, self.box)
         self._loading = True
         self.on.setChecked(lim["enabled"])
         self.slider.setValue(int(round(core.limiter_level(self.c.state, self.box))))
+        self.hard_btn.setChecked(lim["style"] == "hard")
+        self.elastic_btn.setChecked(lim["style"] == "elastic")
+        self.ratio.setValue(int(round(lim["ratio"] * 10)))
         self._loading = False
         self._show()
 
     def _show(self):
         v = self.slider.value()
         self.value.setText(f"{v} dBFS" if self.peak else f"{v} dB")
+        elastic = self.elastic_btn.isChecked()
+        r = self.ratio.value() / 10.0
+        self.ratio.setEnabled(elastic)
+        self.ratio_lab.setText(f"{r:g}:1")
+        self.ratio_lab.setEnabled(elastic)
+        self.mapping.setText(core.elastic_examples(v, r, "dBFS" if self.peak else "dB") if elastic else
+                             f"Anything louder than {v} stops at {v}")
         on = self.on.isChecked()
         self.value.setEnabled(on)
-        if self.peak:
+        if self.peak and not elastic:
             self.note.setText(("Peaks are held at this level" if on else "Off -- drag the level to turn it on")
                               + ": a digital peak level, so shouting or a loud bang can't blow out "
                                 "the people you're talking to.")
+        elif elastic:
+            self.note.setText(("Above this level sounds are squeezed, not cut off: louder stays louder, just "
+                               "much less so." if on else "Off -- drag the level to turn it on.")
+                              + " Estimated from each output's volume and calibration.")
         else:
             self.note.setText(
                 ("Nothing plays above this level" if on else "Off -- drag the level to turn it on")
@@ -123,6 +167,22 @@ class LimitPanel(kit.ThemedDialog):
         core.set_limiter(self.c.state, self.box, **kw)
         self._show()
         self._commit.start()
+
+    def _style(self, style):
+        self.hard_btn.setChecked(style == "hard")
+        self.elastic_btn.setChecked(style == "elastic")
+        if not self._loading:
+            if not self.on.isChecked():
+                self._loading = True
+                self.on.setChecked(True)
+                self._loading = False
+            self._apply(enabled=True, style=style)
+
+    def _ratio_slid(self, v):
+        if self._loading:
+            self._show()
+            return
+        self._apply(ratio=v / 10.0)
 
     def _toggled(self, on):
         if not self._loading:

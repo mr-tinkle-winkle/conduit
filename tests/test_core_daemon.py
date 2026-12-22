@@ -952,7 +952,64 @@ def test_cell_limiters():
         daemon._LIMITER_LADSPA_PATH = saved
 
 
+def test_elastic_limits():
+    print("-- elastic loudness limits")
+    check(core.elastic_examples(85, 2) == "95 → 90 · 105 → 95 · 115 → 100 dB", "2:1 at 85: 95->90, 105->95, 115->100")
+    check(core.elastic_out(85, 2, 80) == 80, "quieter audio untouched")
+    for ceiling in (-6.0, -25.0, -50.0):
+        c = daemon.elastic_controls(ceiling, 2.0)
+        lift = 20 * math.log10(c["pre1_l:Gain 1"]) + 20 * math.log10(c["pre2_l:Gain 1"])
+        drop = 20 * math.log10(c["post_l:Gain 1"])
+        thr = c["comp:Threshold level (dB)"]
+        check(abs(lift + drop) < 1e-9 and abs((thr - lift) - (ceiling + daemon.SINE_RMS_DB)) < 1e-9
+              and thr >= daemon.SC4_THRESHOLD_MIN and c["pre1_l:Gain 1"] <= 10 + 1e-9 and c["pre2_l:Gain 1"] <= 10 + 1e-9,
+              f"ceiling {ceiling:g} dBFS: SC4 at {thr:.2f} with {lift:.1f} dB lifted in and dropped after")
+    use_tmp_config()
+    pw, ids = standard_graph()
+    pw.install(core, daemon)
+    saved = (daemon._LIMITER_LADSPA_PATH, daemon._COMPRESSOR_LADSPA_PATH)
+    daemon._LIMITER_LADSPA_PATH = "/fake/fast_lookahead_limiter_1913.so"
+    daemon._COMPRESSOR_LADSPA_PATH = "/fake/sc4_1882.so"
+    daemon.conduit_hearing.config_dir = lambda: core.CONFIG_DIR
+    try:
+        st = core.default_state()
+        ry = core.new_cell(st, "Ryzen HD Audio Controller Analog Stereo", "speaker", speaker=True)
+        for ch in ("FL", "FR"):
+            core.new_link(st, core.HUB_SPEAKER, ch, ry["id"], ch)
+        core.set_limiter(st, "speaker", enabled=True, level=85, style="elastic", ratio=2)
+        core.save_state(st)
+        (core.CONFIG_DIR / "hearing.json").write_text(json.dumps({"devices": {"alsa_output.ryzen": {"calibration": 100}}}))
+        configs = []
+        rt = daemon.Runtime()
+        spawn = fake_spawn(pw)
+        rt.helpers.spawn = lambda text, key: (configs.append(text), spawn(text, key))[1]
+        cycles(pw, 5, rt)
+        cfg = next((t for t in configs if "label = sc4" in t), "")
+        lin = pw.node_by_name(core.limiter_names("speaker")[0])
+        check(cfg and '"Ratio (1:n)" = 2.000' in cfg and lin is not None and links_between(pw, ids["vspk"], lin),
+              "elastic runs SC4 in the Virtual Speaker's place for the limiter")
+        check(f'"Threshold level (dB)" = {-15 + daemon.SINE_RMS_DB:.3f}' in cfg,
+              "at the level the widget would read 85 dB (a sine peaking at -15 dBFS)")
+        n = len(configs)
+        st = core.load_state(); core.set_limiter(st, "speaker", ratio=4); core.save_state(st)
+        cycles(pw, 2, rt)
+        check(len(configs) == n and pw.controls.get(lin, {}).get("comp:Ratio (1:n)") == 4.0, "the ratio changes live, no restart")
+        st = core.load_state(); core.set_limiter(st, "speaker", style="hard"); core.save_state(st)
+        cycles(pw, 4, rt)
+        check(len(configs) == n + 1 and "fastLookaheadLimiter" in configs[-1], "back to a hard limit: swapped once")
+        check(core.limiter_label(core.load_state(), "speaker") == "85 dB", "labels")
+        st = core.load_state(); core.set_limiter(st, "speaker", style="elastic"); core.save_state(st)
+        check(core.limiter_label(core.load_state(), "speaker") == "85 dB ~4:1", "...elastic shows its ratio")
+        daemon._COMPRESSOR_LADSPA_PATH = None
+        cycles(pw, 4, rt)
+        check("fastLookaheadLimiter" in configs[-1] and "label = sc4" not in configs[-1],
+              "without SC4 installed it falls back to a hard limit")
+    finally:
+        daemon._LIMITER_LADSPA_PATH, daemon._COMPRESSOR_LADSPA_PATH = saved
+
+
 if __name__ == "__main__":
+    test_elastic_limits()
     test_cell_limiters()
     test_limiter()
     test_mute_from_tray()

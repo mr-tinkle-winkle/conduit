@@ -10,6 +10,8 @@ conduit_hearing.py -- headphone level and exposure, for the "Headphone Level" Pl
         set notify on|off                  a notification when the 7-day limit is reached
         set limiter on|off                 Conduit's loudness limiter on the Virtual Speaker
         set limiter-db <dB>                ...and its ceiling (estimated dB SPL)
+        set limiter-style hard|elastic     elastic: squeezed above the level instead of cut off
+        set limiter-ratio <n>              ...how much (2 = 2:1: 95 -> 90, 105 -> 95 at 85 dB)
 
 How it measures (as close to iOS's Headphone Level as Linux allows):
 
@@ -635,11 +637,14 @@ def limiter_settings() -> dict:
     raw = load_json(_state_file(), {})
     lim = (raw.get("speaker") or {}).get("limiter") if isinstance(raw.get("speaker"), dict) else None
     lim = lim if isinstance(lim, dict) else {}
+    ratio = lim.get("ratio")
     return {"enabled": bool(lim.get("enabled", False)),
-            "db": float(lim.get("db", LIMITER_DEFAULT_DB)) if isinstance(lim.get("db"), (int, float)) else LIMITER_DEFAULT_DB}
+            "db": float(lim.get("db", LIMITER_DEFAULT_DB)) if isinstance(lim.get("db"), (int, float)) else LIMITER_DEFAULT_DB,
+            "style": lim.get("style") if lim.get("style") in ("hard", "elastic") else "hard",
+            "ratio": float(ratio) if isinstance(ratio, (int, float)) and not isinstance(ratio, bool) else 2.0}
 
 
-def set_limiter(enabled=None, db=None):
+def set_limiter(enabled=None, db=None, style=None, ratio=None):
     raw = load_json(_state_file(), {})
     if not isinstance(raw.get("speaker"), dict):
         raise SystemExit("no Conduit state.json yet -- open Conduit once first")
@@ -648,6 +653,12 @@ def set_limiter(enabled=None, db=None):
         lim["enabled"] = bool(enabled)
     if db is not None:
         lim["db"] = max(LIMITER_MIN_DB, min(LIMITER_MAX_DB, float(db)))
+    if style is not None:
+        if style not in ("hard", "elastic"):
+            raise SystemExit("limiter-style is hard or elastic")
+        lim["style"] = style
+    if ratio is not None:
+        lim["ratio"] = round(max(1.2, min(10.0, float(ratio))), 2)
     lim.setdefault("db", LIMITER_DEFAULT_DB)
     lim.setdefault("enabled", False)
     raw["speaker"]["limiter"] = lim
@@ -681,6 +692,12 @@ def cmd_set(args):
         return
     if key == "limiter-db" and len(rest) == 1:
         set_limiter(db=float(rest[0]))
+        return
+    if key == "limiter-style" and len(rest) == 1:
+        set_limiter(style=rest[0])
+        return
+    if key == "limiter-ratio" and len(rest) == 1:
+        set_limiter(ratio=float(rest[0].replace(":1", "")))
         return
     raw = load_json(settings_path(), {})
     devs = raw.setdefault("devices", {}) if isinstance(raw.get("devices"), dict) else raw.setdefault("devices", {})
