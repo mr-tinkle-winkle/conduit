@@ -302,6 +302,37 @@ check(all(x.isVisible() and x.geometry().bottom() <= mh.height() for x in (mh.mu
       "at 520 px every header control still fits (the header grows taller instead)")
 w.btn_graph.click(); w.resize(1500, 950); QTest.qWait(200)
 
+# ---- the Loudness Limit panel: drag to set, presets, +/-, scroll the button
+print("-- loudness limit panel")
+import conduit_limitview
+from PySide6.QtGui import QWheelEvent
+from PySide6.QtCore import QPointF
+core.set_limiter(w.c.state, "speaker", False, 85); w.c.commit(); QTest.qWait(50)
+hdr = next(h for h in w.findChildren(BoxHeader) if h.isVisible() and h.box == "speaker")
+hdr.limit.click(); QTest.qWait(150)
+lp = conduit_limitview._open.get((id(w.c), "speaker"))
+check(lp is not None and lp.isVisible() and lp.slider.value() == 85 and not lp.on.isChecked(), "the Limit button opens the panel")
+lp.slider.setValue(92); QTest.qWait(250)
+st_ = core.load_state()["speaker"]["limiter"]
+check(st_ == {"enabled": True, "db": 92.0}, f"dragging sets it (and turns it on), applied while dragging: {st_}")
+lp.minus.click(); lp.minus.click(); QTest.qWait(250)
+check(core.load_state()["speaker"]["limiter"]["db"] == 90.0 and lp.value.text() == "90 dB", "- steps 1 dB")
+next(b for b in lp.findChildren(kit.CustomButton) if b.text() == "80").click(); QTest.qWait(250)
+check(core.load_state()["speaker"]["limiter"]["db"] == 80.0, "presets")
+def wheel(widget, dy):
+    pos = QPointF(widget.rect().center())
+    ev = QWheelEvent(pos, QPointF(widget.mapToGlobal(pos.toPoint())), QPoint(0, 0), QPoint(0, dy), Qt.NoButton,
+                     Qt.NoModifier, Qt.NoScrollPhase, False)
+    QApplication.sendEvent(widget, ev)
+wheel(hdr.limit, 120); wheel(hdr.limit, 120); QTest.qWait(100)
+check(core.load_state()["speaker"]["limiter"]["db"] == 82.0 and lp.slider.value() == 82,
+      "scrolling on the Limit button nudges it, and the open panel follows")
+check(hdr.limit.text() == "Limit 82 dB ●", "the button shows it")
+lp.on.setChecked(False); QTest.qWait(250)
+check(core.load_state()["speaker"]["limiter"] == {"enabled": False, "db": 82.0}, "off keeps the level")
+lp.grab().save(str(d / "limit_panel.png"))
+lp.close()
+
 print("\n" + ("ALL PASS" if not FAILS else f"{len(FAILS)} FAILED"))
 w.c._auto_timer.stop()
 sys.exit(1 if FAILS else 0)

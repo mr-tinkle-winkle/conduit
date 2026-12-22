@@ -246,21 +246,14 @@ def add_limiter_menu(menu, parent, controller, box):
         a.setCheckable(True)
         a.setChecked(lim["enabled"] and abs(lim["db"] - db) < 1e-6)
         a.triggered.connect(lambda _=False, d=db: commit(enabled=True, db=d))
-    sub.addAction("Custom…", lambda: QTimer.singleShot(0, lambda: _custom_limit(parent, lim["db"], commit)))
+    sub.addSeparator()
+    sub.addAction("Adjust…", lambda: QTimer.singleShot(0, lambda: _open_limit(parent, controller, box)))
     return sub
 
 
-def _custom_limit(parent, current, commit):
-    txt = kit.ask_text(parent, "Loudness Limit",
-                       f"Never louder than (estimated dB SPL, {core.LIMITER_MIN_DB:g}-{core.LIMITER_MAX_DB:g})",
-                       f"{current:g}", "Set")
-    if not txt:
-        return
-    try:
-        v = float(txt.replace("dB", "").strip())
-    except ValueError:
-        return
-    commit(enabled=True, db=v)
+def _open_limit(parent, controller, box):
+    import conduit_limitview
+    conduit_limitview.open_limit(parent, controller, box)
 
 
 def noise_suppression_button_text(method: str) -> str:

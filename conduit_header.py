@@ -6,7 +6,7 @@ Vol / Mute, and -- in the graph editor -- fullscreen.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QPoint, QRect, QSize, QTimer, Signal
+from PySide6.QtCore import QEvent, Qt, QPoint, QRect, QSize, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QLayout, QSizePolicy, QVBoxLayout, QWidget
 
 import qt_ui_kit as kit
@@ -192,8 +192,10 @@ class BoxHeader(QWidget):
         # the Loudness Limit (output devices: not the mic), in both the graph and the list editor
         self.limit = kit.CustomButton("Limit")
         self.limit.setToolTip("Loudness Limit: hold loud sounds down so nothing plays above a level you pick\n"
-                              "(estimated dB, from each output's volume and calibration)")
-        self.limit.clicked.connect(self._limit_menu)
+                              "(estimated dB, from each output's volume and calibration).\n"
+                              "Click to set it; scroll here to nudge it 1 dB.")
+        self.limit.clicked.connect(self._limit_panel)
+        self.limit.installEventFilter(self)
         self.limit.setVisible(core.limiter_supported(box))
         h.addWidget(self.limit)
 
@@ -267,11 +269,18 @@ class BoxHeader(QWidget):
         for w in (self.vol, self.mute, self.ns, self.sb) + ((self.as_speaker, self.as_mic) if self.is_custom else ()):
             w.blockSignals(False)
 
-    def _limit_menu(self):
-        menu = kit.themed_menu("Loudness Limit", self)
-        sub = dlg.add_limiter_menu(menu, self.window(), self.c, self.box)
-        if sub is not None:
-            sub.exec(self.limit.mapToGlobal(QPoint(0, self.limit.height())))
+    def _limit_panel(self):
+        import conduit_limitview
+        conduit_limitview.open_limit(self.window(), self.c, self.box, anchor=self.limit)
+
+    def eventFilter(self, obj, e):
+        if obj is self.limit and e.type() == QEvent.Wheel:
+            import conduit_limitview
+            d = e.angleDelta().y()
+            if d:
+                conduit_limitview.nudge(self.c, self.box, 1 if d > 0 else -1)
+            return True
+        return super().eventFilter(obj, e)
 
     def _open_eq(self):
         import conduit_eqview

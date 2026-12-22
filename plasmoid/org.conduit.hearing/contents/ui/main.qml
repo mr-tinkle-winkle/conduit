@@ -17,6 +17,12 @@ PlasmoidItem {
     id: root
 
     property var st: ({ running: false })
+    // the device rows and day bars are rebuilt only when they really change -- not on every
+    // half-second refresh (that closed open dropdowns and lost a half-typed calibration)
+    property var devices: []
+    property var days: []
+    property string devicesKey: ""
+    property string daysKey: ""
     readonly property bool running: st.running === true
     readonly property bool playing: running && st.level !== null && st.level !== undefined
     readonly property real limit: st.limit || 80
@@ -56,6 +62,11 @@ PlasmoidItem {
                 if (v.running && v.t && Date.now() / 1000 - v.t > 15)
                     v.running = false
                 root.st = v
+                const devs = (v.devices || []).map(d => Object.assign({}, d, { level: null }))
+                const dk = JSON.stringify(devs)
+                if (dk !== root.devicesKey) { root.devicesKey = dk; root.devices = devs }
+                const yk = JSON.stringify(v.days || [])
+                if (yk !== root.daysKey) { root.daysKey = yk; root.days = v.days || [] }
             } catch (e) {
                 root.st = { running: false }
             }

@@ -604,8 +604,10 @@ conduit-hearing set kind <sink> headphones  # auto | headphones | speakers
 conduit-hearing set notify off
 ```
 
-**Loudness Limit** (right-click the Virtual Speaker or a custom conduit > *Loudness Limit*,
-or the widget's *Reduce Loud Audio*): a lookahead peak limiter (swh-plugins' Fast Lookahead
+**Loudness Limit** (the **Limit** button in a box's header -- Graphical and List tabs -- or
+right-click > *Loudness Limit*, or the widget's *Reduce Loud Audio*). The button opens a small
+panel: drag the slider (it applies while you drag, so you can set it by ear), - / + for 1 dB
+steps, or a preset; scroll on the button to nudge it 1 dB. What it does: a lookahead peak limiter (swh-plugins' Fast Lookahead
 Limiter, 5 ms) spliced in after the device's equaliser, so **sudden loud sounds are caught
 before they play**, not turned down after. You set the ceiling in the same estimated dB as
 the widget (presets 75-100, or Custom); the daemon works out the matching digital level from

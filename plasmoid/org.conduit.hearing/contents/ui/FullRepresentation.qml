@@ -163,7 +163,7 @@ Item {
                 Layout.preferredHeight: gu * 4.6
                 spacing: gu * 0.4
                 Repeater {
-                    model: st.days || []
+                    model: root.days
                     delegate: Column {
                         required property var modelData
                         required property int index
@@ -220,27 +220,41 @@ Item {
                 }
                 PC3.Switch {
                     id: limSwitch
-                    checked: limBox.lim.enabled
-                    onToggled: root.set(["limiter", checked ? "on" : "off"])
+                    onToggled: { root.set(["limiter", checked ? "on" : "off"]); swHold.restart() }
                 }
+                Binding {
+                    target: limSwitch; property: "checked"; value: limBox.lim.enabled
+                    when: !swHold.running
+                    restoreMode: Binding.RestoreNone
+                }
+                Timer { id: swHold; interval: 1500 }
             }
             RowLayout {
                 visible: limSwitch.checked
                 Layout.fillWidth: true
                 PC3.Slider {
                     id: limSlider
+                    objectName: "limSlider"
                     Layout.fillWidth: true
                     from: 60; to: 110; stepSize: 1
-                    value: limBox.lim.db
                     onMoved: limCommit.restart()
+                    onPressedChanged: if (!pressed) { limCommit.stop(); root.set(["limiter-db", Math.round(value)]); limHold.restart() }
                 }
+                // follow the saved level, but never while you're dragging (the status refreshes
+                // every half second and would yank the handle back) or just after you let go
+                Binding {
+                    target: limSlider; property: "value"; value: limBox.lim.db
+                    when: !limSlider.pressed && !limCommit.running && !limHold.running
+                    restoreMode: Binding.RestoreNone
+                }
+                Timer { id: limHold; interval: 1500 }
                 PC3.Label {
                     text: i18n("%1 dB", Math.round(limSlider.value))
                     font.features: { "tnum": 1 }
                     Layout.preferredWidth: gu * 3
                     horizontalAlignment: Text.AlignRight
                 }
-                Timer { id: limCommit; interval: 350; onTriggered: root.set(["limiter-db", Math.round(limSlider.value)]) }
+                Timer { id: limCommit; interval: 150; onTriggered: { root.set(["limiter-db", Math.round(limSlider.value)]); limHold.restart() } }
             }
         }
 
@@ -268,7 +282,7 @@ Item {
                 Layout.fillWidth: true
             }
             Repeater {
-                model: st.devices || []
+                model: root.devices
                 delegate: RowLayout {
                     required property var modelData
                     Layout.fillWidth: true
@@ -287,10 +301,13 @@ Item {
                         Layout.preferredWidth: gu * 7.5
                     }
                     PC3.SpinBox {
+                        id: calSpin
                         from: 60; to: 140
                         value: modelData.calibration
                         enabled: modelData.counted
-                        onValueModified: root.set(["calibration", modelData.name, value])
+                        editable: true
+                        onValueModified: calCommit.restart()
+                        Timer { id: calCommit; interval: 400; onTriggered: root.set(["calibration", modelData.name, calSpin.value]) }
                         Layout.preferredWidth: gu * 5
                     }
                 }
