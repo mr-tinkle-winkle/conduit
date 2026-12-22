@@ -312,7 +312,66 @@ class ConduitWindow(QMainWindow):
         anim.setCheckable(True)
         anim.setChecked(bool(self.layout_.ui("animations")))
         anim.triggered.connect(self._set_animations)
+        menu.addSeparator()
+        self._random_theme_items(menu)
         menu.exec(self.theme_btn.mapToGlobal(self.theme_btn.rect().bottomLeft()))
+
+    # -- random theme on startup
+    def _random_pool(self) -> list:
+        pool = self.layout_.ui("random_pool") or []
+        return pool or [e for e, _ in skins.pool_entries()]       # [] = all of them
+
+    def _random_theme_items(self, menu):
+        on = menu.addAction("Random Theme on Startup")
+        on.setCheckable(True)
+        on.setChecked(bool(self.layout_.ui("random_theme")))
+        on.setToolTip("Open Conduit in a random theme from the mix each time")
+        on.triggered.connect(lambda v: self.layout_.set_ui("random_theme", bool(v)))
+        pool = self._random_pool()
+        entries = skins.pool_entries()
+        mix = kit.themed_menu(f"Themes in the Mix ({len(pool)} of {len(entries)})", menu, stay_open=True)
+        menu.addMenu(mix)
+        everything = mix.addAction("All")
+        everything.triggered.connect(lambda: self._set_pool([e for e, _ in entries], mix))
+        only_dark = mix.addAction("Only Dark Ones")
+        only_dark.triggered.connect(lambda: self._set_pool(
+            [e for e, _ in entries if (skins.parse_entry(e) or ("", False))[1] or not skins.SKINS[e.split(":")[0]].light],
+            mix))
+        mix.addSeparator()
+        for entry, label in entries:
+            a = mix.addAction(label)
+            a.setCheckable(True)
+            a.setChecked(entry in pool)
+            a.setData(entry)
+            a.toggled.connect(lambda checked, e=entry, m=mix: self._toggle_pool(e, checked, m))
+        menu.addAction("Shuffle Now", lambda: QTimer.singleShot(0, self.shuffle_theme)).setToolTip(
+            "Switch to a random theme from the mix now")
+
+    def _set_pool(self, pool, mix=None):
+        self.layout_.set_ui("random_pool", list(pool))
+        if mix is not None:
+            for a in mix.actions():
+                if a.isCheckable():
+                    a.blockSignals(True)
+                    a.setChecked(a.data() in pool)
+                    a.blockSignals(False)
+            mix.setTitle(f"Themes in the Mix ({len(pool)} of {len(skins.pool_entries())})")
+
+    def _toggle_pool(self, entry, checked, mix=None):
+        pool = [e for e in self._random_pool() if e != entry] + ([entry] if checked else [])
+        if not pool:                       # never empty: keep at least the one you unticked last
+            pool = [entry]
+        order = [e for e, _ in skins.pool_entries()]
+        self._set_pool(sorted(pool, key=order.index), mix)
+
+    def shuffle_theme(self):
+        entry = skins.pick_random(self._random_pool(), f"{skins.current().key}{':dark' if skins.current().dark else ''}")
+        picked = skins.parse_entry(entry)
+        if picked is None:
+            return None
+        self.layout_.set_ui("random_last", entry)
+        key, dark = picked
+        return self._rebuild_theme(key, dark)      # a shuffle doesn't replace your chosen theme
 
     @staticmethod
     def _poll_label(ms):
@@ -377,6 +436,10 @@ class ConduitWindow(QMainWindow):
             return
         self.layout_.set_ui("theme", key)
         self.layout_.set_ui("dark_mode", bool(dark))
+        return self._rebuild_theme(key, dark)
+
+    def _rebuild_theme(self, key, dark):
+        """Switch the look to `key` without touching your saved theme (set_theme saves it)."""
         try:
             import conduit_eqview
             conduit_eqview.close_all()
@@ -529,6 +592,19 @@ def serve_instance(app):
     return server
 
 
+def startup_theme(layout):
+    """The theme to open in: your theme, or -- with Random Theme on Startup -- a random one from
+    the mix you picked (not the same as last time).  Your chosen theme stays saved, so turning
+    random off brings it back."""
+    if layout.ui("random_theme"):
+        entry = skins.pick_random(layout.ui("random_pool") or [], layout.ui("random_last") or "")
+        picked = skins.parse_entry(entry)
+        if picked is not None:
+            layout.set_ui("random_last", entry)
+            return picked
+    return layout.ui("theme") or "studio", bool(layout.ui("dark_mode"))
+
+
 def main():
     app = QApplication(sys.argv)
     if raise_running_instance():
@@ -546,7 +622,8 @@ def main():
     app.setWindowIcon(app_icon())
     app.setQuitOnLastWindowClosed(False)
     layout = Layout()
-    skins.activate(layout.ui("theme") or "studio", app, dark=bool(layout.ui("dark_mode")))
+    key, dark = startup_theme(layout)
+    skins.activate(key, app, dark=dark)
     w = ConduitWindow(Controller(layout))
     _windows.append(w)
     w.show()

@@ -155,6 +155,12 @@ display face is condensed (Patch Rack, Oscilloscope, Mixing Desk,
 Notebook) use a wider companion font for buttons and lists. The bundled
 fonts are static weights (Qt only sees one weight of a variable font).
 
+**Random theme on startup.** Theme menu > *Random Theme on Startup* opens Conduit in a
+random theme each launch (never the same one twice in a row). *Themes in the Mix* is a
+checklist of which ones it picks from -- light themes are listed twice, light and dark, so you
+can mix either -- with *All* and *Only Dark Ones* shortcuts. *Shuffle Now* switches to a random
+one right away. Your own chosen theme stays saved: turn random off and it comes back.
+
 ### Mixing Desk
 
 The Mixing Desk theme adds a third editor, **Desk | Patch | List**. Every

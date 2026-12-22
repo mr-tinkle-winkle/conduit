@@ -382,6 +382,42 @@ check(core.load_state()["speaker"]["limiter"]["db"] == 95.0, "...and its Reduce 
 _hp.close(); w._restore(); QTest.qWait(50)
 check(not w._tray_hearing.timer.isActive(), "it stops reading when the tray icon goes away")
 
+# ---- random theme on startup
+print("-- random theme")
+import random as _random
+import conduit_skins as _skins
+import conduit_gui as _gui
+_rng = _random.Random(7)
+_picks = [_skins.pick_random(["rack", "scope", "swiss:dark"], "rack", _rng) for _ in range(40)]
+check(set(_picks) == {"scope", "swiss:dark"}, f"picks only from the mix, never last time's ({sorted(set(_picks))})")
+check(_skins.pick_random(["rack"], "rack") == "rack", "a mix of one is just that one")
+check(_skins.parse_entry("swiss:dark") == ("swiss", True) and _skins.parse_entry("rack:dark") == ("rack", False)
+      and _skins.parse_entry("nope") is None, "light themes have a dark entry; dark ones don't")
+lay = w.layout_
+lay.set_ui("random_theme", False)
+check(_gui.startup_theme(lay) == (lay.ui("theme"), bool(lay.ui("dark_mode"))), "off: opens in your theme")
+lay.set_ui("random_theme", True); lay.set_ui("random_pool", ["scope", "metro:dark"]); lay.set_ui("random_last", "scope")
+check(_gui.startup_theme(lay) == ("metro", True) and lay.ui("random_last") == "metro:dark",
+      "on: a random theme from the mix at startup, remembered so it isn't picked twice in a row")
+from qt_ui_kit import themed_menu as _tm
+_m = _tm("", w); w._random_theme_items(_m)
+_mix = [a.menu() for a in _m.actions() if a.menu()][0]
+_acts = {a.data(): a for a in _mix.actions() if a.isCheckable()}
+check(_mix.title() == "Themes in the Mix (2 of 14)" and _acts["scope"].isChecked() and not _acts["rack"].isChecked(),
+      "the mix's checklist")
+_acts["rack"].setChecked(True)
+check(lay.ui("random_pool") == ["rack", "scope", "metro:dark"], "ticking adds a theme")
+for e in ("rack", "scope", "metro:dark"):
+    _acts[e].setChecked(False)
+check(lay.ui("random_pool") == ["metro:dark"], "the mix can't be emptied")
+_saved = (lay.ui("theme"), lay.ui("dark_mode"))
+lay.set_ui("random_pool", ["scope", "arcade"])
+w2 = w.shuffle_theme(); QTest.qWait(200)
+check(w2 is not None and _skins.current().key in ("scope", "arcade") and (lay.ui("theme"), lay.ui("dark_mode")) == _saved,
+      f"Shuffle Now switches to one ({_skins.current().key}) without replacing your chosen theme")
+lay.set_ui("random_theme", False)
+w = w2
+
 print("\n" + ("ALL PASS" if not FAILS else f"{len(FAILS)} FAILED"))
 w.c._auto_timer.stop()
 sys.exit(1 if FAILS else 0)

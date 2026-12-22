@@ -31,6 +31,9 @@ DEFAULT_UI = {
     "eq_time_amount": 0.5,
     "eq_lock_x": False,           # dragging a handle only changes its gain           # the dark version of a light theme (Transit Map, Swiss Poster, Notebook)
     "desk_view": "desk",          # Mixing Desk theme: "desk" | "patch"
+    "random_theme": False,        # open in a random theme from random_pool each launch
+    "random_pool": [],            # "key" / "key:dark" entries (conduit_skins.pool_entries); [] = all
+    "random_last": "",            # the last pick (not picked again next time)
 }
 
 

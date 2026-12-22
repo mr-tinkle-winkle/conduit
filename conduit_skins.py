@@ -1818,6 +1818,37 @@ ORDER = ["studio", "rack", "scope", "metro", "schematic", "tui", "glass", "swiss
 _current: "Skin | None" = None
 
 
+# -- random theme on startup -------------------------------------------------------------------
+def pool_entries() -> list:
+    """Every theme you can put in the random mix: [(entry, label)] -- light themes twice, as
+    "key" (light) and "key:dark" (their dark version)."""
+    out = []
+    for key in ORDER:
+        cls = SKINS[key]
+        out.append((key, cls.name))
+        if cls.light:
+            out.append((f"{key}:dark", f"{cls.name} (dark)"))
+    return out
+
+
+def parse_entry(entry: str):
+    """'swiss:dark' -> ('swiss', True); unknown -> None."""
+    key, _, variant = str(entry).partition(":")
+    if key not in SKINS:
+        return None
+    return key, variant == "dark" and SKINS[key].light
+
+
+def pick_random(pool, last="", rng=None) -> str:
+    """A random entry from `pool` (all themes when empty), never `last` when there's a choice."""
+    import random
+    valid = [e for e, _ in pool_entries()]
+    choices = [e for e in (pool or valid) if e in valid] or valid
+    if len(choices) > 1 and last in choices:
+        choices = [e for e in choices if e != last]
+    return (rng or random).choice(choices)
+
+
 def current() -> Skin:
     global _current
     if _current is None:
