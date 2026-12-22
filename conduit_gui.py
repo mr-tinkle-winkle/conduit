@@ -386,6 +386,8 @@ class ConduitWindow(QMainWindow):
         self.layout_.data["window"]["size"] = [self.width(), self.height()]
         new = ConduitWindow(self.c)
         new.setGeometry(self.geometry())
+        if getattr(self, "_tray_hearing", None) is not None:
+            self._tray_hearing.stop()
         new._tray, self._tray = self._tray, None
         if new._tray is not None:
             new._wire_tray()
@@ -423,10 +425,24 @@ class ConduitWindow(QMainWindow):
 
     # -- tray
     def _wire_tray(self):
+        import conduit_hearingview
+        if getattr(self, "_tray_hearing", None) is not None:
+            self._tray_hearing.stop()
+        self._tray_hearing = conduit_hearingview.TrayHearing(self._tray, self.c, app_icon(), self)
         menu = kit.themed_menu("", self)
-        menu.addAction("Open Conduit", self._restore)
-        menu.addAction("Quit", self._quit)
+
+        def fill():                      # rebuilt each time it opens, so the numbers are current
+            menu.clear()
+            self._tray_hearing.fill_menu(menu)
+            menu.addSeparator()
+            menu.addAction("Open Conduit", self._restore)
+            menu.addAction("Quit", self._quit)
+        fill()
+        menu.aboutToShow.connect(fill)
+        self._tray_menu = menu
         self._tray.setContextMenu(menu)
+        if self._tray.isVisible():
+            self._tray_hearing.start()
         try:
             self._tray.activated.disconnect()
         except (RuntimeError, TypeError):
@@ -440,6 +456,7 @@ class ConduitWindow(QMainWindow):
             self._tray.setToolTip("Conduit")
             self._wire_tray()
         self._tray.show()
+        self._tray_hearing.start()
         self.hide()
 
     def _restore(self):
@@ -450,6 +467,7 @@ class ConduitWindow(QMainWindow):
         self.activateWindow()
         if self._tray is not None:
             self._tray.hide()          # back in the taskbar: no second icon in the tray
+            self._tray_hearing.stop()
 
     def _quit(self):
         self.close()

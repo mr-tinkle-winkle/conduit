@@ -588,6 +588,13 @@ level pill; the popup shows:
 - **Reduce Loud Audio**: Conduit's Loudness Limit on/off and its level (below)
 - **Devices and Calibration**: which outputs count as headphones and how loud each one is
 
+**In Conduit's tray icon too.** When Conduit is closed to the tray, its icon gets the same
+features: a level pill beside the logo while headphones play (green, yellow when loud;
+*Show Level on Tray Icon* turns it off), the level and the 7-day summary in its tooltip, and a
+*Headphone Level* section in its menu -- the level and week, Reduce Loud Audio, the limit's
+level, each device's Auto / Headphones / Speakers and calibration, and **Headphone Level…**, a
+window laid out like the widget's popup.
+
 **How it's measured.** `conduit-hearing` (a user service, `services.conduit.hearing.enable`,
 on by default) taps each headphone output passively -- Bluetooth, headsets, the analog jack
 when its *Headphones* port is in use, or anything you mark -- and A-weights the audio like a
@@ -787,6 +794,8 @@ conduit_listen.py      "Listen to this Device" (pw-loopback to the real speakers
 conduit_meter.py       real levels for the themes' meters (passive pw-record taps)
 conduit_dpdfnet.py     DPDFNet noise suppression helper (pw-record -> ONNX model -> pw-play)
 conduit_hearing.py     headphone level / exposure service + CLI (the Plasma widget's backend)
+conduit_hearingview.py Headphone Level in Conduit's tray icon and its window
+conduit_limitview.py   the Loudness Limit panel
 plasmoid/              the "Headphone Level" Plasma 6 widget (QML)
 conduit_nstune.py      "Tune Strength While Listening…"
 conduit_soundboard.py  the soundboard library, packs, playback and its command line

@@ -333,6 +333,45 @@ check(core.load_state()["speaker"]["limiter"] == {"enabled": False, "db": 82.0},
 lp.grab().save(str(d / "limit_panel.png"))
 lp.close()
 
+# ---- Headphone Level in Conduit's tray
+print("-- tray: headphone level")
+import os as _os, time as _time
+import conduit_hearing, conduit_hearingview as hv
+_rt = Path(tempfile.mkdtemp()); _os.environ["XDG_RUNTIME_DIR"] = str(_rt)
+conduit_hearing.config_dir = lambda: core.CONFIG_DIR
+_st = {"running": True, "t": _time.time(), "limit": 80, "level": 88.4, "headphones": True, "device": "Analog",
+       "devices": [{"name": "alsa_output.a", "description": "Analog", "kind": "auto", "auto": "speakers", "counted": False,
+                    "calibration": 100, "level": 88}],
+       "days": [{"date": "", "label": "M", "avg": 76, "seconds": 600}], "today": {"avg": 76, "seconds": 600},
+       "week": {"avg": 77.4, "seconds": 32900, "dose": 41.3}, "limiter": {"enabled": False, "db": 85}}
+(_rt / "conduit-hearing.json").write_text(json.dumps(_st))
+core.set_limiter(w.c.state, "speaker", False, 85); w.c.commit()
+w.close_to_tray(); QTest.qWait(100)
+check("88 dB · Loud" in w._tray.toolTip() and "41% of the weekly limit" in w._tray.toolTip(), "the tooltip has the level and the week")
+tm = w._tray.contextMenu(); tm.aboutToShow.emit()
+def _find(m, text):
+    for a in m.actions():
+        if a.text().startswith(text):
+            return a
+        if a.menu() is not None:
+            r = _find(a.menu(), text)
+            if r is not None:
+                return r
+check(_find(tm, "88 dB · Loud") is not None and _find(tm, "Last 7 days: 77 dB") is not None, "the menu shows the level and the week")
+_find(tm, "Reduce Loud Audio").trigger(); QTest.qWait(50)
+check(core.load_state()["speaker"]["limiter"]["enabled"] is True, "Reduce Loud Audio turns the limiter on")
+tm.aboutToShow.emit(); _find(tm, "90 dB").trigger(); QTest.qWait(50)
+check(core.load_state()["speaker"]["limiter"]["db"] == 90.0, "the limit's level from the menu")
+tm.aboutToShow.emit(); _find(_find(tm, "Devices and Calibration").menu(), "Headphones").trigger()
+check(conduit_hearing.load_settings()["devices"]["alsa_output.a"]["kind"] == "headphones", "a device's kind from the menu")
+_hp = hv.open_panel(None, w.c); QTest.qWait(100)
+check(_hp.number.text() == "88" and _hp.status.text() == "Loud" and _hp.lim_on.isChecked() and _hp.lim.value() == 90,
+      "the Headphone Level window shows the same as the widget")
+_hp.lim.setValue(95); QTest.qWait(250)
+check(core.load_state()["speaker"]["limiter"]["db"] == 95.0, "...and its Reduce Loud Audio slider works")
+_hp.close(); w._restore(); QTest.qWait(50)
+check(not w._tray_hearing.timer.isActive(), "it stops reading when the tray icon goes away")
+
 print("\n" + ("ALL PASS" if not FAILS else f"{len(FAILS)} FAILED"))
 w.c._auto_timer.stop()
 sys.exit(1 if FAILS else 0)
