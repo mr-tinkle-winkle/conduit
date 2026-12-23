@@ -1009,25 +1009,26 @@ class StreamMoves:
 
     def sync(self, plan, snap):
         changed = False
-        for sid, (to, frm) in plan.redirects.items():
+        for sid, (to, frm, via, restore) in plan.redirects.items():
             m = self.moved.get(sid)
             if m is not None and m.get("to") == to:
                 continue
             node = snap.nodes.get(sid)
             r = run(["pw-metadata", str(sid), "target.object", to])
             if r.returncode == 0:
-                log(f"limiter: sending {node.display_label if node else sid!r} through {to} (was {frm})")
-                self.moved[sid] = {"to": to, "from": (m or {}).get("from", frm),
-                                   "name": node.name if node else ""}
+                log(f"limiter: {node.display_label if node else sid!r} -> {to} (was going straight to {frm})")
+                self.moved[sid] = {"to": to, "from": (m or {}).get("from", frm), "via": via,
+                                   "restore": restore, "name": node.name if node else ""}
                 changed = True
         for sid, m in list(self.moved.items()):
             node = snap.nodes.get(sid)
             if node is None or (m.get("name") and node.name != m["name"]):
                 del self.moved[sid]                 # the app's gone (ids aren't reused for it)
                 changed = True
-            elif m["to"] not in plan.active_limiters:
-                run(["pw-metadata", str(sid), "target.object", m["from"]])
-                log(f"limiter off: {node.display_label!r} back to {m['from']}")
+            elif m.get("via", m["to"]) not in plan.active_limiters:
+                if m.get("restore", True):          # back where it was; a duplicate stays fixed
+                    run(["pw-metadata", str(sid), "target.object", m["from"]])
+                    log(f"limiter off: {node.display_label!r} back to {m['from']}")
                 del self.moved[sid]
                 changed = True
         if changed:

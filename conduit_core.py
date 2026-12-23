@@ -1520,15 +1520,25 @@ class Plan:
         self.mic_default = None       # node the system default source should be
         self.gain_nodes = set()       # node ids of our gain nodes
         self.loops = set()            # link ids not made: they would close a feedback loop
-        self.redirects = {}           # app stream node id -> (limiter in name, the device it was playing to)
+        self.redirects = {}           # app stream id -> (retarget to, was playing to, the limiter in name
+                                      #   it's for, put it back when that limiter goes)
         self.active_limiters = set()  # names of the limiter inputs this plan uses
 
 
 def _capture_into_limiter(plan, snap, device, lin, lout):
-    """A limit on an output device covers *everything* going into it -- not just the links
-    Conduit made: apps WirePlumber sent straight to it (it remembers each app's output), the
-    soundboard, listen loopbacks.  Each such link is moved onto the limiter's input (same
-    channel) and the direct one removed, so nothing reaches the device around the limit."""
+    """A limit on an output device covers everything going into it -- with every sound taking
+    exactly ONE way there.  (Two ways with different delays -- the limiter looks 5 ms ahead --
+    comb-filter: a hollow, "airy" sound, like an uneven EQ.)  Runs after the configured links.
+
+      - Conduit's own nodes: their links are planned elsewhere; a leftover one (the Virtual
+        Speaker's old direct link from before a limiter) is removed, not captured.  The GUI's
+        listen / meter / soundboard nodes are left alone.
+      - an app that already plays into one of Conduit's nodes that gets here anyway (e.g.
+        Spotify -> Virtual Speaker) and that WirePlumber *also* sends straight here: that direct
+        link is a second copy -- removed, and WirePlumber pointed where the app already goes, so
+        it stops re-making it
+      - any other app straight into the device: moved onto the limiter's input (same channel),
+        and WirePlumber pointed at the limiter"""
     pt = snap.port_owner
     chan = {pid: ch for pid, ch in device.input_ports}
     into = {ch: pid for pid, ch in lin.input_ports}
@@ -1536,19 +1546,69 @@ def _capture_into_limiter(plan, snap, device, lin, lout):
     if not into:
         return
     first = next(iter(into.values()))
+    # where each node plays besides here: Conduit's plan and the live graph
+    nxt = {}
+    for o, i in list(plan.desired) + list(snap.links):
+        nxt.setdefault(pt.get(o), set()).add(pt.get(i))
+    for n_ in snap.nodes.values():               # a filter's inside: its input -> its output
+        if n_.is_ours and n_.name.endswith("_in"):
+            out_ = snap.by_name.get(n_.name[:-3] + "_out")
+            if out_ is not None:
+                nxt.setdefault(n_.id, set()).add(out_.id)
+
+    def reaches_device(start):
+        """Does audio entering `start` (one of Conduit's nodes) get to this device anyway?"""
+        seen, todo = set(), [start]
+        while todo and len(seen) < 64:
+            x = todo.pop()
+            if x in seen:
+                continue
+            seen.add(x)
+            for y in nxt.get(x, ()):
+                if y == device.id:
+                    return True
+                y_ = snap.nodes.get(y)
+                if y_ is not None and y_.is_ours:
+                    todo.append(y)
+        return False
+    routed = {}                      # node -> the Conduit node it already plays into that reaches here
+    for src_ in {pt.get(o) for o, i in snap.links if i in chan}:
+        for d_ in sorted(x for x in nxt.get(src_, ()) if x not in (device.id, lin.id)):
+            n_ = snap.nodes.get(d_)
+            if n_ is not None and n_.is_ours and not n_.name.startswith(GUI_PREFIXES) and reaches_device(d_):
+                routed[src_] = d_
+                break
+
+    def conduit_target(src):
+        d_ = routed.get(src)
+        for _ in range(4):           # through per-link gain nodes to where it really goes
+            n_ = snap.nodes.get(d_)
+            if n_ is None or not n_.name.startswith(GAIN_NODE_PREFIX):
+                break
+            d_ = next(iter(sorted(nxt.get(d_, ()))), d_)
+        n_ = snap.nodes.get(d_)
+        return n_.name if n_ is not None else None
     for o, i in snap.links:
         if i not in chan:
             continue
         src = pt.get(o)
-        if src is None or src in (lout.id, lin.id) or src in plan.blocked_nodes:
+        n = snap.nodes.get(src)
+        if n is None or src in (lout.id, lin.id) or src in plan.blocked_nodes:
+            continue
+        if n.is_ours:
+            if not n.name.startswith(GUI_PREFIXES):
+                plan.managed_pairs.add((src, device.id))      # a leftover: removed
             continue
         plan.managed_pairs.add((src, device.id))
+        stream = n.media_class.startswith("Stream/Output")
+        if src in routed:
+            target = conduit_target(src)
+            if stream and target:
+                plan.redirects[src] = (target, device.name, lin.name, False)
+            continue
         plan.desired.add((o, into.get(chan[i]) or into.get("FL" if chan[i] in ("MONO", "FC") else chan[i]) or first))
-        n = snap.nodes.get(src)
-        if n is not None and not n.is_ours and n.media_class.startswith("Stream/Output"):
-            # an app WirePlumber links: moving its link alone isn't enough (WirePlumber puts
-            # its own back) -- the daemon retargets the app to the limiter (see StreamMoves)
-            plan.redirects[src] = (lin.name, device.name)
+        if stream:
+            plan.redirects[src] = (lin.name, device.name, lin.name, True)
 
 
 def compute_plan(state: dict, snap: Snapshot) -> Plan:
@@ -1572,6 +1632,7 @@ def compute_plan(state: dict, snap: Snapshot) -> Plan:
 
     # -- hub plumbing: base -> [equaliser] -> [noise suppression] -> (mic tap)
     hub_limits = []                  # the Virtual Speaker's limiter (Reduce Loud Audio), if on
+    captures = []                    # (device, limiter in, limiter out): after the configured links
     for box in all_boxes(state):
         base = hub_base_node(state, box, snap)
         if base is None:
@@ -1613,7 +1674,7 @@ def compute_plan(state: dict, snap: Snapshot) -> Plan:
                 continue
             for n in cell_nodes(state, l["dst"], "in", snap):
                 if n.media_class.startswith("Audio/Sink") and not n.is_ours and n.id not in plan.blocked_nodes:
-                    _capture_into_limiter(plan, snap, n, lin, lout)
+                    captures.append((n, lin, lout))
 
     # -- per app / device limiters: spliced between the cell and its links
     cell_limits = {}                 # cell id -> (side, limiter in, limiter out, the cell's nodes)
@@ -1629,7 +1690,7 @@ def compute_plan(state: dict, snap: Snapshot) -> Plan:
                 add_internal(n, lin)            # what it plays -> the limiter -> its links
             else:
                 add_internal(lout, n)           # its links -> the limiter -> the output
-                _capture_into_limiter(plan, snap, n, lin, lout)
+                captures.append((n, lin, lout))
 
     # -- configured links
     for l in state["links"]:
@@ -1693,6 +1754,9 @@ def compute_plan(state: dict, snap: Snapshot) -> Plan:
                         plan.managed_pairs.add((s.id, d.id))
         plan.link_paths[l["id"]] = path
         plan.desired.update(path)
+
+    for device, lin, lout in captures:
+        _capture_into_limiter(plan, snap, device, lin, lout)
 
     plan.desired -= plan.forbidden
     if plan.blocked_nodes:

@@ -867,8 +867,8 @@ def test_limiter():
         for ch in ("FL", "FR"):
             pw.link(pw.port(ids["spotify"], "output", ch), pw.port(ids["ryzen_sink"], "input", ch))
         cycles(pw, 3, rt)
-        check(not links_between(pw, ids["spotify"], ids["ryzen_sink"]) and links_between(pw, ids["spotify"], lin),
-              "Reduce Loud Audio catches an app WirePlumber sent straight to the output")
+        check(not links_between(pw, ids["spotify"], ids["ryzen_sink"]) and routes(pw, ids["spotify"], ids["ryzen_sink"]) == 1,
+              "Reduce Loud Audio: an app also sent straight to the output loses that second copy (one way, through the limit)")
         # the soundboard goes through the limiter
         st = core.load_state(); core.set_soundboard(st, "speaker", True) if hasattr(core, "set_soundboard") else st["speaker"].update(soundboard=True)
         core.save_state(st)
@@ -884,6 +884,74 @@ def test_limiter():
               "the mic has one too, as a peak level")
     finally:
         daemon._LIMITER_LADSPA_PATH = saved
+
+
+def routes(pw, src, dst):
+    """How many distinct ways audio from `src` reaches `dst` (a limiter's in -> out counts as
+    one hop: that's inside the filter)."""
+    snap = core.Snapshot(pw.dump())
+    pt = snap.port_owner
+    nxt = {}
+    for o, i in snap.links:
+        nxt.setdefault(pt[o], set()).add(pt[i])
+    for n in snap.nodes.values():
+        if n.name.startswith(core.LIMITER_NODE_PREFIX) and n.name.endswith("_in"):
+            out = snap.by_name.get(n.name[:-3] + "_out")
+            if out is not None:
+                nxt.setdefault(n.id, set()).add(out.id)
+    count = 0
+
+    def walk(n, seen):
+        nonlocal count
+        if n == dst:
+            count += 1
+            return
+        for m in nxt.get(n, ()):
+            if m not in seen and len(seen) < 10:
+                walk(m, seen | {m})
+    walk(src, {src})
+    return count
+
+
+def test_one_route_each():
+    print("-- every sound takes one way to the output (no comb filtering)")
+    for hub_on, dev_on in ((True, False), (False, True), (True, True)):
+        use_tmp_config()
+        pw, ids = standard_graph()
+        pw.install(core, daemon)
+        saved = daemon._LIMITER_LADSPA_PATH
+        daemon._LIMITER_LADSPA_PATH = "/fake/l.so"
+        daemon.conduit_hearing.config_dir = lambda: core.CONFIG_DIR
+        try:
+            st = core.default_state()
+            sp = core.new_cell(st, "spotify", "speaker")
+            ry = core.new_cell(st, "Ryzen HD Audio Controller Analog Stereo", "speaker", speaker=True)
+            for ch in ("FL", "FR"):
+                core.new_link(st, sp["id"], ch, core.HUB_SPEAKER, ch)
+                core.new_link(st, core.HUB_SPEAKER, ch, ry["id"], ch)
+            core.save_state(st)
+            rt = daemon.Runtime()
+            rt.helpers.spawn = fake_spawn(pw)
+            cycles(pw, 3, rt)                          # before any limit: the plain routing
+            st = core.load_state()
+            core.set_limiter(st, "speaker", enabled=hub_on, level=60)
+            core.set_limiter(st, ry["id"], enabled=dev_on, level=60)
+            core.save_state(st)
+            pw.wp_targets[ids["spotify"]] = "alsa_output.ryzen"     # WirePlumber also wants it there
+            pw.wp_targets[ids["chromium"]] = "alsa_output.ryzen"    # ...and an app Conduit doesn't route
+            for _ in range(6):
+                pw.wireplumber()
+                cycles(pw, 1, rt)
+            pw.wireplumber()
+            cycles(pw, 2, rt)
+            label = "+".join(x for x, on in (("Reduce Loud Audio", hub_on), ("the output's limit", dev_on)) if on)
+            check(routes(pw, ids["spotify"], ids["ryzen_sink"]) == 1 and routes(pw, ids["chromium"], ids["ryzen_sink"]) == 1,
+                  f"{label}: Spotify {routes(pw, ids['spotify'], ids['ryzen_sink'])} way, "
+                  f"Chromium {routes(pw, ids['chromium'], ids['ryzen_sink'])} way")
+            check(not links_between(pw, ids["vspk"], ids["ryzen_sink"]) or not (hub_on or dev_on),
+                  f"{label}: nothing reaches the output around the limit")
+        finally:
+            daemon._LIMITER_LADSPA_PATH = saved
 
 
 def test_cell_limiters():
@@ -934,17 +1002,31 @@ def test_cell_limiters():
         rin, rout = (pw.node_by_name(n) for n in core.limiter_names(ry["id"]))
         check(rin is not None and links_between(pw, ids["vspk"], rin) and links_between(pw, rout, ids["ryzen_sink"])
               and not links_between(pw, ids["vspk"], ids["ryzen_sink"]), "an output: Virtual Speaker -> its limiter -> the output")
-        # an app WirePlumber sends straight to the output (it remembers the app's output) is caught
-        # too -- and WirePlumber re-making its link every time it's removed doesn't win
+        # an app Conduit doesn't route, that WirePlumber sends straight to the output (it remembers
+        # the app's output), is caught too -- and WirePlumber re-making its link doesn't win
+        mpv = pw.add_node("mpv", "mpv", "Stream/Output/Audio", app="mpv", outs=("FL", "FR"))
+        pw.wp_targets[mpv] = "alsa_output.ryzen"
+        pw.wireplumber()
+        for _ in range(4):
+            cycles(pw, 1, rt)
+            pw.wireplumber()
+        check(pw.metadata.get((mpv, "target.object")) == core.limiter_names(ry["id"])[0],
+              "an app playing only to the output is retargeted to the limiter (like moving it in the volume settings)")
+        check(not links_between(pw, mpv, ids["ryzen_sink"]) and links_between(pw, mpv, rin),
+              "...so WirePlumber stops putting the direct link back: it plays through the limiter")
+        check(routes(pw, mpv, ids["ryzen_sink"]) == 1, "...by exactly one route")
+        # Spotify is routed by Conduit (-> Virtual Speaker); WirePlumber also sending it straight to
+        # the output would be a SECOND copy, a few ms apart through the limiter: comb-filtered, "airy"
         pw.wp_targets[ids["spotify"]] = "alsa_output.ryzen"
         pw.wireplumber()
         for _ in range(4):
             cycles(pw, 1, rt)
             pw.wireplumber()
-        check(pw.metadata.get((ids["spotify"], "target.object")) == core.limiter_names(ry["id"])[0],
-              "the app is retargeted to the limiter (what moving it in the volume settings does)")
-        check(not links_between(pw, ids["spotify"], ids["ryzen_sink"]) and links_between(pw, ids["spotify"], rin),
-              "...so WirePlumber stops putting the direct link back: it plays through the limiter")
+        check(routes(pw, ids["spotify"], ids["ryzen_sink"]) == 1 and not links_between(pw, ids["spotify"], rin)
+              and not links_between(pw, ids["spotify"], ids["ryzen_sink"]),
+              "an app Conduit routes reaches the output by ONE way only (no delayed second copy)")
+        check(pw.metadata.get((ids["spotify"], "target.object")) == core.limiter_names(sp["id"])[0],
+              "...WirePlumber is pointed where Conduit sends it (here: Spotify's own limiter), so it stops re-making the duplicate")
         # speakers that something also records from (Afterglow, a listen link) still limit what plays
         st = core.load_state()
         rec = core.new_cell(st, "Chromium input", "speaker")
@@ -973,8 +1055,10 @@ def test_cell_limiters():
             core.set_limiter(st, t, enabled=False)
         core.save_state(st)
         cycles(pw, 5, rt)
-        check(pw.metadata.get((ids["spotify"], "target.object")) == "alsa_output.ryzen",
-              "limit off: the app goes back to the output it was playing to")
+        check(pw.metadata.get((mpv, "target.object")) == "alsa_output.ryzen",
+              "limit off: that app goes back to the output it was playing to")
+        check(pw.metadata.get((ids["spotify"], "target.object")) == core.limiter_names(sp["id"])[0],
+              "...a duplicate isn't put back (Spotify's limiter is gone now, so WirePlumber falls back to the default)")
         check(not any(n["props"]["node.name"].startswith(core.LIMITER_NODE_PREFIX) for n in pw.nodes.values())
               and links_between(pw, ids["spotify"], ids["vspk"]) and links_between(pw, ids["vspk"], ids["ryzen_sink"]),
               "all off: every limiter gone, the links straight again")
@@ -1039,6 +1123,7 @@ def test_elastic_limits():
 
 
 if __name__ == "__main__":
+    test_one_route_each()
     test_elastic_limits()
     test_cell_limiters()
     test_limiter()
