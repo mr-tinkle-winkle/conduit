@@ -162,6 +162,31 @@ def test_service():
     check(again.summary(now)["today"]["seconds"] == st["today"]["seconds"], "history saved and read back")
 
 
+def test_server():
+    print("-- the widget's live feed (127.0.0.1)")
+    import socket
+    import urllib.request
+    sk = socket.socket(); sk.bind(("127.0.0.1", 0)); port = sk.getsockname()[1]; sk.close()
+    srv = h._StatusServer(port)
+    srv.publish({"running": True, "level": 77.7})
+    t0 = time.monotonic()
+    for _ in range(20):
+        body = urllib.request.urlopen(f"http://127.0.0.1:{port}/status", timeout=2).read()
+    dt = (time.monotonic() - t0) / 20
+    check(json.loads(body) == {"running": True, "level": 77.7}, "serves the live state")
+    check(dt < 0.05, f"fast enough to poll 10x a second ({dt * 1000:.1f} ms a request, no process started)")
+    srv.publish({"running": True, "level": 80.1})
+    check(json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/status").read())["level"] == 80.1, "always the latest")
+    try:
+        urllib.request.urlopen(f"http://127.0.0.1:{port}/other")
+        check(False, "only /status")
+    except Exception:
+        check(True, "only /status")
+    busy = h._StatusServer(port)
+    check(busy.httpd is None, "port taken: falls back to the status file instead of failing")
+    srv.close()
+
+
 def test_cli():
     print("-- conduit-hearing set / status")
     d = tmp_env()
@@ -195,6 +220,7 @@ if __name__ == "__main__":
     test_math()
     test_devices()
     test_service()
+    test_server()
     test_cli()
     print(f"\n{len(FAILS)} FAILED" if FAILS else "\nall passed")
     sys.exit(1 if FAILS else 0)

@@ -928,6 +928,17 @@ def test_cell_limiters():
         rin, rout = (pw.node_by_name(n) for n in core.limiter_names(ry["id"]))
         check(rin is not None and links_between(pw, ids["vspk"], rin) and links_between(pw, rout, ids["ryzen_sink"])
               and not links_between(pw, ids["vspk"], ids["ryzen_sink"]), "an output: Virtual Speaker -> its limiter -> the output")
+        # speakers that something also records from (Afterglow, a listen link) still limit what plays
+        st = core.load_state()
+        rec = core.new_cell(st, "Chromium input", "speaker")
+        core.new_link(st, ry["id"], "FL", rec["id"], "FL")
+        core.save_state(st)
+        check(core.cell_limiter_side(core.load_state(), ry["id"]) == "in",
+              "an output that's also recorded from still limits what goes into it")
+        cycles(pw, 4, rt)
+        check(links_between(pw, ids["vspk"], rin) and links_between(pw, rout, ids["ryzen_sink"])
+              and not links_between(pw, ids["vspk"], ids["ryzen_sink"]), "...and the splice stays in front of it")
+        st = core.load_state(); st["links"] = [l for l in st["links"] if l["dst"] != rec["id"]]; core.save_state(st)
         # the mic side: a plain peak level
         st = core.load_state(); core.set_limiter(st, yeti["id"], enabled=True, level=-10); core.save_state(st)
         cycles(pw, 5, rt)

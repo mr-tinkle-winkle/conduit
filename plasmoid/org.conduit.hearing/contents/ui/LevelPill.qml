@@ -16,7 +16,8 @@ Rectangle {
         height: pill.value <= 0 ? 0 : Math.max(pill.width, pill.height * pill.value)
         radius: pill.radius
         color: pill.fill
-        Behavior on height { NumberAnimation { duration: 180; easing.type: Easing.OutQuad } }
+        // glides between the 10-a-second updates instead of stepping
+        Behavior on height { SmoothedAnimation { velocity: -1; duration: 110 } }
         Behavior on color { ColorAnimation { duration: 250 } }
     }
     Rectangle {

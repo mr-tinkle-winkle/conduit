@@ -608,7 +608,9 @@ dB(A) meter, per ear. **The dB values are estimates**: iOS knows exactly how lou
 Linux only knows the digital level and the volume, so each device has a **calibration** -- how
 loud it plays a full-scale tone at 100% volume (100 dB by default; most headphones are
 95-110 dB, see the "max SPL" or sensitivity spec). With nothing playing it does no work.
-History is kept per hour for 8 days in `~/.local/state/conduit/hearing-history.json`.
+History is kept per hour for 8 days in `~/.local/state/conduit/hearing-history.json`. The
+widget reads the live level ten times a second from the service at `127.0.0.1:47823/status`
+(local only; `CONDUIT_HEARING_PORT` changes it), falling back to the status file.
 
 ```
 conduit-hearing status                      # what the widget shows, as JSON

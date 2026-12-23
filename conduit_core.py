@@ -1350,10 +1350,21 @@ def limiter_nodes(state: dict, target: str, snap: Snapshot):
     return snap.by_name.get(a), snap.by_name.get(b)
 
 
-def cell_limiter_side(state: dict, cell_id: str) -> str:
-    """Where an app / device's limiter sits: on what it plays ("out") if it feeds anything,
-    otherwise (an output) on what goes into it ("in")."""
-    return "out" if any(l["src"] == cell_id for l in state["links"]) else "in"
+def cell_limiter_side(state: dict, cell_id: str, snap: "Snapshot | None" = None) -> str:
+    """Where an app / device's limiter sits: an output device (a sink: your speakers,
+    headphones) limits what goes *into* it ("in") -- even when something also records from it
+    (Afterglow, a listen link), which used to put the limiter on that recording copy instead;
+    an app or input limits what it plays ("out")."""
+    cell = cell_by_id(state, cell_id)
+    if cell is not None and cell.get("speaker"):
+        return "in"
+    if snap is not None:
+        nodes = cell_nodes(state, cell_id, "in", snap)
+        if any(n.media_class.startswith("Audio/Sink") for n in nodes):
+            return "in"
+    feeds = any(l["src"] == cell_id for l in state["links"])
+    fed = any(l["dst"] == cell_id for l in state["links"])
+    return "in" if fed and not feeds else ("out" if feeds else "in")
 
 
 def hub_base_node(state: dict, box: str, snap: Snapshot):
@@ -1567,7 +1578,7 @@ def compute_plan(state: dict, snap: Snapshot) -> Plan:
         lin, lout = limiter_nodes(state, c["id"], snap)
         if lin is None or lout is None:
             continue
-        side = cell_limiter_side(state, c["id"])
+        side = cell_limiter_side(state, c["id"], snap)
         nodes = [n for n in cell_nodes(state, c["id"], side, snap) if n.id not in plan.blocked_nodes]
         cell_limits[c["id"]] = (side, lin, lout, nodes)
         for n in nodes:

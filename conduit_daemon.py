@@ -565,7 +565,7 @@ def limiter_ceiling(state, target, snap, settings=None):
         starts = [lout or eout or core.hub_base_node(state, target, snap)]
     else:
         starts = [lout] if lout is not None else core.cell_nodes(state, target, "out", snap)
-        if lin is not None and core.cell_limiter_side(state, target) == "in":
+        if lin is not None and core.cell_limiter_side(state, target, snap) == "in":
             starts = [lout]
         elif not starts:
             starts = core.cell_nodes(state, target, "in", snap)

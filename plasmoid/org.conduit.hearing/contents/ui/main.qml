@@ -2,9 +2,10 @@
  * Headphone Level -- Conduit's take on iOS's Control Center hearing tile, for Plasma 6.
  *
  * The numbers come from conduit-hearing (a systemd user service): it measures what reaches
- * your headphones and writes $XDG_RUNTIME_DIR/conduit-hearing.json, which this reads every
- * half second while open (every second in the panel).  Settings go back through
- * `conduit-hearing set ...`.
+ * your headphones and serves the live state on http://127.0.0.1:47823/status, which this polls
+ * ten times a second while open (four in the panel) -- no process started per read.  If that
+ * isn't reachable (an older service) it falls back to reading the status file once a second.
+ * Settings go back through `conduit-hearing set ...`.
  */
 import QtQuick
 import QtQuick.Layouts
@@ -48,6 +49,54 @@ PlasmoidItem {
     readonly property string statusCmd:
         'cat "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/conduit-hearing.json" 2>/dev/null || echo \'{"running":false}\''
 
+    readonly property string statusUrl: "http://127.0.0.1:47823/status"
+    property bool liveFeed: true          // false: the service isn't serving, read the file
+    property bool inFlight: false
+
+    function accept(text) {
+        try {
+            const v = JSON.parse(text)
+            // a status older than 15 s: the service stopped without cleaning up
+            if (v.running && v.t && Date.now() / 1000 - v.t > 15)
+                v.running = false
+            root.st = v
+            const devs = (v.devices || []).map(d => Object.assign({}, d, { level: null }))
+            const dk = JSON.stringify(devs)
+            if (dk !== root.devicesKey) { root.devicesKey = dk; root.devices = devs }
+            const yk = JSON.stringify(v.days || [])
+            if (yk !== root.daysKey) { root.daysKey = yk; root.days = v.days || [] }
+        } catch (e) {
+            root.st = { running: false }
+        }
+    }
+
+    function poll() {
+        if (!root.liveFeed) {
+            reader.connectSource(root.statusCmd)
+            return
+        }
+        if (root.inFlight)
+            return
+        root.inFlight = true
+        const xhr = new XMLHttpRequest()
+        xhr.timeout = 400
+        xhr.onreadystatechange = function () {
+            if (xhr.readyState !== XMLHttpRequest.DONE)
+                return
+            root.inFlight = false
+            if (xhr.status === 200) {
+                root.accept(xhr.responseText)
+            } else {
+                root.liveFeed = false             // try the live feed again in a while
+                retryFeed.restart()
+                reader.connectSource(root.statusCmd)
+            }
+        }
+        xhr.open("GET", root.statusUrl)
+        xhr.send()
+    }
+    Timer { id: retryFeed; interval: 10000; onTriggered: root.liveFeed = true }
+
     P5Support.DataSource {
         id: reader
         engine: "executable"
@@ -57,27 +106,18 @@ PlasmoidItem {
             if (source !== root.statusCmd)
                 return
             try {
-                const v = JSON.parse(data["stdout"])
-                // a status older than 15 s: the service stopped without cleaning up
-                if (v.running && v.t && Date.now() / 1000 - v.t > 15)
-                    v.running = false
-                root.st = v
-                const devs = (v.devices || []).map(d => Object.assign({}, d, { level: null }))
-                const dk = JSON.stringify(devs)
-                if (dk !== root.devicesKey) { root.devicesKey = dk; root.devices = devs }
-                const yk = JSON.stringify(v.days || [])
-                if (yk !== root.daysKey) { root.daysKey = yk; root.days = v.days || [] }
+                root.accept(data["stdout"])
             } catch (e) {
                 root.st = { running: false }
             }
         }
     }
     Timer {
-        interval: root.expanded ? 500 : 1000
+        interval: !root.liveFeed ? 1000 : root.expanded ? 100 : 250
         running: true
         repeat: true
         triggeredOnStart: true
-        onTriggered: reader.connectSource(root.statusCmd)
+        onTriggered: root.poll()
     }
 
     // -- changing settings
@@ -87,7 +127,7 @@ PlasmoidItem {
         connectedSources: []
         onNewData: (source, data) => {
             disconnectSource(source)
-            reader.connectSource(root.statusCmd)
+            root.poll()
         }
     }
     function quote(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'" }

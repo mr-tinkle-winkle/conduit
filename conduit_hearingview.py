@@ -37,11 +37,29 @@ IDLE = QColor(127, 140, 141)
 
 # --------------------------------------------------------------------------- state
 
-def read_status() -> dict:
+_feed = {"down_until": 0.0}
+
+
+def _read_live():
+    """The service's live state (127.0.0.1, ~2 ms) -- the file is only written ~twice a second."""
+    import urllib.request
+    if time.monotonic() < _feed["down_until"]:
+        return None
     try:
-        st = json.loads(hearing.status_path().read_text())
+        with urllib.request.urlopen(f"http://127.0.0.1:{hearing.HTTP_PORT}/status", timeout=0.2) as r:
+            return json.loads(r.read())
     except (OSError, ValueError):
-        return {"running": False}
+        _feed["down_until"] = time.monotonic() + 10.0     # not serving: use the file for a while
+        return None
+
+
+def read_status() -> dict:
+    st = _read_live()
+    if st is None:
+        try:
+            st = json.loads(hearing.status_path().read_text())
+        except (OSError, ValueError):
+            return {"running": False}
     if not isinstance(st, dict):
         return {"running": False}
     if st.get("running") and st.get("t") and time.time() - float(st["t"]) > 15:
@@ -319,7 +337,7 @@ class HearingPanel(kit.ThemedDialog):
         self.lay.addWidget(self.devs)
 
         self._timer = QTimer(self)
-        self._timer.setInterval(500)
+        self._timer.setInterval(100)               # live: ten times a second while it's open
         self._timer.timeout.connect(self.refresh)
         self.c.state_changed.connect(self._sync_limiter)
         self.setMinimumWidth(440)
@@ -520,7 +538,7 @@ class TrayHearing:
         self.st = {"running": False}
         self._last = None
         self.timer = QTimer(window)
-        self.timer.setInterval(1000)
+        self.timer.setInterval(400)
         self.timer.timeout.connect(self.tick)
 
     def start(self):

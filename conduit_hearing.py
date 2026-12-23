@@ -51,13 +51,14 @@ import time
 from pathlib import Path
 
 RATE = 16000
-BLOCK = 2048                       # 128 ms
+BLOCK = 1024                       # 64 ms
 NODE_PREFIX = "conduit_hearing_"
 DEFAULT_CALIBRATION = 100.0        # dB SPL of a full-scale sine at 100% volume
 DEFAULT_LIMIT = 80.0               # "Loud" above this (iOS / WHO)
 WEEK_ALLOWANCE_S = 40 * 3600       # at 80 dB(A)
 SILENT_MS = 1e-10                  # digital silence (paused / nothing playing)
-DISPLAY_TAU_S = 0.6
+DISPLAY_TAU_S = 0.25               # the live number: responsive, not jumpy
+HTTP_PORT = int(os.environ.get("CONDUIT_HEARING_PORT", "47823"))   # 127.0.0.1 only: the widget polls it
 KEEP_HOURS = 8 * 24
 HEADPHONE_WORDS = re.compile(r"headphone|headset|earbud|earphone|\bbuds\b|airpods|in-ear", re.I)
 HEADPHONE_FORMS = {"headphone", "headset", "handset", "hands-free", "earbuds", "earbud"}
@@ -311,7 +312,7 @@ class Tap:
                  'media.name = "Conduit Headphone Level" node.autoconnect = false node.passive = true '
                  'node.dont-reconnect = true }')
         cmd = ["pw-record", "--target", "0", "--rate", str(RATE), "--channels", "2", "--format", "f32",
-               "--latency", "128ms", "--raw", "-P", props, "-"]
+               "--latency", "32ms", "--raw", "-P", props, "-"]
         self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                      preexec_fn=_die_with_parent)
         os.set_blocking(self.proc.stdout.fileno(), False)
@@ -373,11 +374,16 @@ class History:
         b[0] += 10 ** (level / 10.0) * seconds
         b[1] += seconds
         self.dirty = True
+        self._changed_hour = h
 
     def prune(self, now):
         cut = int(now // 3600) * 3600 - KEEP_HOURS * 3600
         for h in [h for h in self.hours if h < cut]:
             del self.hours[h]
+
+    def dirty_since(self, t):
+        """Has exposure been added in an hour the cached summary didn't cover yet?"""
+        return getattr(self, "_changed_hour", None) is not None and self._changed_hour > int(t // 3600) * 3600
 
     def save(self):
         if self.dirty:
@@ -420,8 +426,52 @@ def _r(v, n=1):
 
 # --------------------------------------------------------------------------- the service
 
+class _StatusServer:
+    """GET http://127.0.0.1:47823/status -> the live state, straight from memory.  The Plasma
+    widget polls this ten times a second; reading the status file meant starting a process
+    (`cat`) every time, which is why it used to update so slowly."""
+
+    def __init__(self, port=HTTP_PORT):
+        import http.server
+        import threading
+        self.body = b'{"running":true}'
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path.split("?")[0] != "/status":
+                    self.send_error(404)
+                    return
+                body = outer.body
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_a):
+                pass
+        try:
+            self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        except OSError as e:
+            log(f"can't serve the widget on 127.0.0.1:{port} ({e}) -- it'll read the status file instead")
+            self.httpd = None
+            return
+        self.httpd.daemon_threads = True
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def publish(self, st):
+        self.body = json.dumps(st, separators=(",", ":")).encode()
+
+    def close(self):
+        if self.httpd is not None:
+            self.httpd.shutdown()
+
+
 class Service:
-    TICK_S = 0.5
+    TICK_S = 0.1
     DISCOVER_BUSY_S = 5.0
     DISCOVER_IDLE_S = 15.0
 
@@ -442,6 +492,8 @@ class Service:
         self.last_discover = -1e9
         self.last_status = -1e9
         self.last_save = time.monotonic()
+        self.server = None
+        self._summary = (0.0, None)          # (when, History.summary) -- recomputed every 5 s
 
     def _mtime(self):
         try:
@@ -531,7 +583,10 @@ class Service:
         return loud_sid, loud
 
     def status(self, loud_sid, loud, now_wall):
-        s = self.history.summary(now_wall)
+        cached = getattr(self, "_summary", (0.0, None))
+        if cached[1] is None or now_wall - cached[0] > 5.0 or self.history.dirty_since(cached[0]):
+            self._summary = (now_wall, self.history.summary(now_wall))
+        s = self._summary[1]
         limit = self.settings["limit"]
         playing = loud is not None
         o = self.outputs.get(loud_sid) if loud_sid is not None else None
@@ -568,6 +623,7 @@ class Service:
 
     def loop(self):
         log("started")
+        self.server = _StatusServer()
         while True:
             now = time.monotonic()
             busy = any(now - t < 2.0 for t in self.last_audio.values())
@@ -601,10 +657,15 @@ class Service:
             busy = loud is not None
             if busy or now - self.last_status > 5.0:
                 st = self.status(loud_sid, loud, wall)
-                try:
-                    atomic_write(status_path(), st)
-                except OSError as e:
-                    log(f"can't write status: {e}")
+                if self.server is not None:
+                    self.server.publish(st)
+                # the file (the tray, conduit-hearing status, an older widget): not every tick
+                if not busy or now - getattr(self, "_last_file", -1e9) > 0.45:
+                    self._last_file = now
+                    try:
+                        atomic_write(status_path(), st)
+                    except OSError as e:
+                        log(f"can't write status: {e}")
                 self.maybe_notify(st, wall)
                 self.last_status = now
             if now - self.last_save > 60.0:
@@ -619,6 +680,8 @@ class Service:
 
     def shutdown(self):
         self._save()
+        if self.server is not None:
+            self.server.close()
         for sid in list(self.taps):
             self._stop_tap(sid)
         try:
