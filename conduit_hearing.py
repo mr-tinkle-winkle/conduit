@@ -286,6 +286,17 @@ def classify(node_props, dev_props, route) -> str:
     return "headphones" if HEADPHONE_WORDS.search(text) else "speakers"
 
 
+def ear_level(o, ms, vols, cal):
+    """One block's level: each ear through its own volume; the louder ear counts."""
+    best = None
+    for ch, m in enumerate(ms[:2]):
+        v = 1.0 if o["post_volume_monitor"] else vols[min(ch, len(vols) - 1)]
+        lv = level_db(float(m), v, cal)
+        if lv is not None and (best is None or lv > best):
+            best = lv
+    return best
+
+
 def _die_with_parent():
     try:
         ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, signal.SIGTERM)    # PR_SET_PDEATHSIG
@@ -306,6 +317,12 @@ class Tap:
         self.tries = 0
         self.buf = b""
         self.blocks = []                  # per-block (mean square per channel), since the last tick
+        # the 60 fps meter (only while something is watching): a sliding window over the newest
+        # audio, measured every time PipeWire hands some over (~every 21 ms)
+        self.live = False
+        self.recent = b""                 # the newest BLOCK frames, whole frames only
+        self.partial = b""                # a frame split across two reads
+        self.fresh = []                   # (mean square per channel, seconds of new audio)
 
     def start(self):
         props = (f'{{ node.name = "{self.node}" node.description = "Conduit Headphone Level" '
@@ -338,6 +355,20 @@ class Tap:
             x = np.frombuffer(self.buf[:step], dtype=np.float32).reshape(-1, 2).astype(np.float64)
             self.buf = self.buf[step:]
             self.blocks.append(analyzer.mean_square(x))
+        if self.live:
+            pending = self.partial + data
+            n = len(pending) // 8 * 8
+            self.partial = pending[n:]
+            if n:
+                self.recent = (self.recent + pending[:n])[-step:]
+                if len(self.recent) == step:
+                    x = np.frombuffer(self.recent, dtype=np.float32).reshape(-1, 2).astype(np.float64)
+                    self.fresh.append((analyzer.mean_square(x), (n // 8) / RATE))
+
+    def set_live(self, on):
+        if on != self.live:
+            self.live = on
+            self.recent, self.partial, self.fresh = b"", b"", []
 
     def stop(self):
         if self.proc is not None:
@@ -431,19 +462,24 @@ class _StatusServer:
     widget polls this ten times a second; reading the status file meant starting a process
     (`cat`) every time, which is why it used to update so slowly."""
 
-    def __init__(self, port=HTTP_PORT, on_set=None):
+    def __init__(self, port=HTTP_PORT, on_set=None, on_level=None):
         import http.server
         import threading
         self.body = b'{"running":true}'
         self.on_set = on_set
+        self.on_level = on_level
         outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
-                if self.path.split("?")[0] != "/status":
+                path = self.path.split("?")[0]
+                if path == "/level" and outer.on_level is not None:
+                    body = outer.on_level()          # just the meter, 60 times a second while watched
+                elif path == "/status":
+                    body = outer.body
+                else:
                     self.send_error(404)
                     return
-                body = outer.body
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
@@ -520,6 +556,11 @@ class Service:
         self.server = None
         self._summary = (0.0, None)          # (when, History.summary) -- recomputed every 5 s
         self._changed = False                # a setting changed (the widget): republish now
+        # the 60 fps meter: on only while a meter asked for /level within the last second
+        self.live_until = 0.0
+        self.live_display = {}               # sink id -> smoothed power, updated per audio chunk
+        self.live_last = {}                  # sink id -> when it last got audio
+        self.live_body = b'{"running":true,"live":false}'
 
     def _mtime(self):
         try:
@@ -580,13 +621,7 @@ class Service:
             secs = 0.0
             power = 0.0
             for ms in blocks:
-                # per ear: that channel's level through its own volume; the louder ear counts
-                best = None
-                for ch, m in enumerate(ms[:2]):
-                    v = 1.0 if o["post_volume_monitor"] else vols[min(ch, len(vols) - 1)]
-                    lv = level_db(float(m), v, cal)
-                    if lv is not None and (best is None or lv > best):
-                        best = lv
+                best = ear_level(o, ms, vols, cal)
                 secs += BLOCK / RATE
                 if best is not None:
                     power += 10 ** (best / 10.0) * (BLOCK / RATE)
@@ -600,6 +635,8 @@ class Service:
             elif now_mono - self.last_audio.get(sid, -1e9) > 1.0:
                 self.display.pop(sid, None)
             d = self.display.get(sid)
+            if self.watched(now_mono) and sid in self.live_display:
+                d = self.live_display[sid]        # the same number the 60 fps meter shows
             self.levels[sid] = 10.0 * math.log10(d) if d and d > 0 else None
             if self.levels[sid] is not None and (loud is None or self.levels[sid] > loud):
                 loud_sid, loud = sid, self.levels[sid]
@@ -607,6 +644,48 @@ class Service:
             lvl, secs = max(heard)
             self.history.add(now_wall, lvl, secs)
         return loud_sid, loud
+
+    # -- the 60 fps meter
+    def watch(self):
+        """A meter asked for /level (HTTP thread): keep measuring per chunk for another second."""
+        self.live_until = time.monotonic() + 1.0
+        return self.live_body
+
+    def watched(self, now_mono=None):
+        return (time.monotonic() if now_mono is None else now_mono) < getattr(self, "live_until", 0.0)
+
+    def live_tick(self, now_mono, now_wall):
+        """Fold the newest chunks into each device's meter and publish just the level."""
+        loud_sid, loud, levels = None, None, {}
+        for sid, tap in self.taps.items():
+            o = self.outputs.get(sid)
+            if o is None:
+                continue
+            fresh, tap.fresh = tap.fresh, []
+            if fresh:
+                self.live_last[sid] = now_mono
+                vols = o["volume"] or [1.0]
+                cal = calibration(self.settings, o["name"])
+                d = self.live_display.get(sid, self.display.get(sid))
+                for ms, secs in fresh:
+                    best = None if o["muted"] else ear_level(o, ms, vols, cal)
+                    p = 10 ** (best / 10.0) if best is not None else 0.0
+                    d = p if d is None else d + (p - d) * (1.0 - math.exp(-secs / DISPLAY_TAU_S))
+                self.live_display[sid] = d
+            elif now_mono - self.live_last.get(sid, -1e9) > 1.0:
+                self.live_display.pop(sid, None)
+            d = self.live_display.get(sid)
+            lvl = 10.0 * math.log10(d) if d and d > 0 else None
+            levels[o["name"]] = _r(lvl)
+            if lvl is not None and (loud is None or lvl > loud):
+                loud_sid, loud = sid, lvl
+        limit = self.settings["limit"]
+        o = self.outputs.get(loud_sid) if loud_sid is not None else None
+        self.live_body = json.dumps({
+            "running": True, "live": True, "t": round(now_wall, 3), "level": _r(loud, 2),
+            "status": "idle" if loud is None else ("loud" if loud > limit else "ok"),
+            "device": o["description"] if o else None, "levels": levels,
+        }, separators=(",", ":")).encode()
 
     def status(self, loud_sid, loud, now_wall):
         cached = getattr(self, "_summary", (0.0, None))
@@ -662,7 +741,7 @@ class Service:
 
     def loop(self):
         log("started")
-        self.server = _StatusServer(on_set=self.apply_setting)
+        self.server = _StatusServer(on_set=self.apply_setting, on_level=self.watch)
         while True:
             now = time.monotonic()
             busy = any(now - t < 2.0 for t in self.last_audio.values())
@@ -681,8 +760,14 @@ class Service:
             for tap in self.taps.values():
                 if not tap.linked and tap.tries < 25:
                     tap.link(self.run)
+            live = self.watched(now)
+            for tap in self.taps.values():
+                tap.set_live(live)
+            if not live:
+                self.live_display.clear()
             deadline = now + self.TICK_S
             while (left := deadline - time.monotonic()) > 0:
+                got = False
                 for key, _ev in self.sel.select(left):
                     tap = key.data
                     try:
@@ -693,10 +778,13 @@ class Service:
                         data = b""
                     if data:
                         tap.feed(data, self.analyzer)
+                        got = got or tap.live
                     else:                              # pw-record ended: start again next discover
                         self._stop_tap(tap.sink_id)
                         self.last_discover = -1e9
                         break
+                if got:                                # a meter is watching: publish this chunk now
+                    self.live_tick(time.monotonic(), time.time())
             now, wall = time.monotonic(), time.time()
             loud_sid, loud = self.tick(now, wall)
             busy = loud is not None

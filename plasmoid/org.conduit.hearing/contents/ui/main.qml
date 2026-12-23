@@ -3,7 +3,8 @@
  *
  * The numbers come from conduit-hearing (a systemd user service): it measures what reaches
  * your headphones and serves the live state on http://127.0.0.1:47823/status, which this polls
- * ten times a second while open (four in the panel) -- no process started per read.  If that
+ * ten times a second while open (four in the panel) -- no process started per read -- and the
+ * meter alone from /level 60 times a second while you can see it moving.  If that
  * isn't reachable (an older service) it falls back to reading the status file once a second.
  * Settings go back through `conduit-hearing set ...`.
  */
@@ -25,9 +26,13 @@ PlasmoidItem {
     property string devicesKey: ""
     property string daysKey: ""
     readonly property bool running: st.running === true
-    readonly property bool playing: running && st.level !== null && st.level !== undefined
+    // the meter: /level's per-chunk reading while it's flowing, else the status's own
+    property var liveLevel: null
+    property bool liveFresh: false
+    readonly property var level: liveFresh ? liveLevel : st.level
+    readonly property bool playing: running && level !== null && level !== undefined
     readonly property real limit: st.limit || 80
-    readonly property bool loud: playing && st.level > limit
+    readonly property bool loud: playing && level > limit
     readonly property color okColor: "#34C759"
     readonly property color loudColor: "#FFD60A"
     readonly property color levelColor: !playing ? Kirigami.Theme.disabledTextColor : (loud ? loudColor : okColor)
@@ -40,7 +45,7 @@ PlasmoidItem {
     Plasmoid.icon: "audio-headphones"
     Plasmoid.status: (running && (st.headphones || playing)) ? PlasmaCore.Types.ActiveStatus : PlasmaCore.Types.PassiveStatus
     toolTipMainText: i18n("Headphone Level")
-    toolTipSubText: playing ? i18n("%1 dB · %2", Math.round(st.level), statusText) : statusText
+    toolTipSubText: playing ? i18n("%1 dB · %2", Math.round(level), statusText) : statusText
 
     compactRepresentation: CompactRepresentation {}
     fullRepresentation: FullRepresentation {}
@@ -175,6 +180,44 @@ PlasmoidItem {
         repeat: true
         triggeredOnStart: true
         onTriggered: root.poll()
+    }
+
+    // -- the meter at 60 fps: only while you can see it move (popup open, or sound playing for
+    // the panel pill).  Asking is what keeps the service measuring per chunk.
+    property bool levelInFlight: false
+    property bool levelFeed: true         // false: an older service without /level
+    function pollLevel() {
+        if (root.levelInFlight)
+            return
+        root.levelInFlight = true
+        const xhr = new XMLHttpRequest()
+        xhr.timeout = 200
+        xhr.onreadystatechange = function () {
+            if (xhr.readyState !== XMLHttpRequest.DONE)
+                return
+            root.levelInFlight = false
+            if (xhr.status === 200) {
+                try {
+                    const v = JSON.parse(xhr.responseText)
+                    if (v.live) {
+                        root.liveLevel = (v.level === undefined) ? null : v.level
+                        root.liveFresh = true
+                        liveStale.restart()
+                    }
+                } catch (e) {}
+            } else if (xhr.status === 404) {
+                root.levelFeed = false
+            }
+        }
+        xhr.open("GET", root.statusUrl.replace("/status", "/level"))
+        xhr.send()
+    }
+    Timer { id: liveStale; interval: 500; onTriggered: root.liveFresh = false }
+    Timer {
+        interval: 16
+        running: root.liveFeed && root.levelFeed && root.running && (root.expanded || root.playing)
+        repeat: true
+        onTriggered: root.pollLevel()
     }
 
     // -- changing settings

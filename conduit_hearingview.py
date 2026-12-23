@@ -53,6 +53,20 @@ def _read_live():
         return None
 
 
+def read_level():
+    """Just the meter, measured per audio chunk -- asking for it is what keeps the service
+    measuring that fast (for a second after the last ask).  None: not available."""
+    import urllib.request
+    if time.monotonic() < _feed["down_until"]:
+        return None
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{hearing.HTTP_PORT}/level", timeout=0.1) as r:
+            lv = json.loads(r.read())
+    except (OSError, ValueError):
+        return None                            # an older service (404) or not running
+    return lv if isinstance(lv, dict) and lv.get("live") else None
+
+
 def read_status() -> dict:
     st = _read_live()
     if st is None:
@@ -337,8 +351,13 @@ class HearingPanel(kit.ThemedDialog):
         self.lay.addWidget(self.devs)
 
         self._timer = QTimer(self)
-        self._timer.setInterval(100)               # live: ten times a second while it's open
+        self._timer.setInterval(100)               # everything: ten times a second while it's open
         self._timer.timeout.connect(self.refresh)
+        self._fast = QTimer(self)                  # the meter itself: 60 fps while it's open
+        self._fast.setTimerType(Qt.PreciseTimer)
+        self._fast.setInterval(16)
+        self._fast.timeout.connect(self._fast_level)
+        self._live = None                          # (monotonic, /level reply) -- the newest meter reading
         self.c.state_changed.connect(self._sync_limiter)
         self.setMinimumWidth(440)
         self.refresh()
@@ -347,11 +366,48 @@ class HearingPanel(kit.ThemedDialog):
     def showEvent(self, e):
         super().showEvent(e)
         self._timer.start()
+        self._fast.start()
         self.refresh()
 
     def hideEvent(self, e):
         self._timer.stop()
+        self._fast.stop()
         super().hideEvent(e)
+
+    def _fast_level(self):
+        if not self.st.get("running"):
+            return
+        lv = read_level()
+        if lv is None:
+            self._live = None
+            if self._fast.interval() == 16:        # no fast feed (older service): don't keep asking
+                self._fast.setInterval(2000)
+            return
+        self._fast.setInterval(16)
+        self._live = (time.monotonic(), lv)
+        self._show_level(self.st)
+
+    def _with_live(self, st):
+        """The full status with the newest meter reading in place of its (slower) level."""
+        if self._live is None or time.monotonic() - self._live[0] > 0.5:
+            return st
+        lv = self._live[1]
+        st = dict(st)
+        st["level"], st["status"] = lv.get("level"), lv.get("status") or st.get("status")
+        if lv.get("device"):
+            st["device"] = lv["device"]
+        return st
+
+    def _show_level(self, st):
+        st = self._with_live(st)
+        col = level_color(st)
+        limit = st.get("limit") or 80
+        self.pill.set(frac(st.get("level")), col, frac(limit))
+        self.number.setText(f"{st['level']:.0f}" if playing(st) else "--")
+        if getattr(self, "_dot_col", None) != col.name():  # a stylesheet per frame would be costly
+            self._dot_col = col.name()
+            self.dot.setStyleSheet(f"QLabel {{ background: {col.name()}; border-radius: 6px; }}")
+        self.status.setText(status_text(st))
 
     # -- the live / weekly part
     def refresh(self, st=None):
@@ -365,12 +421,8 @@ class HearingPanel(kit.ThemedDialog):
         self.device.setText(st.get("device") or "")
         if not run:
             return
-        col = level_color(st)
         limit = st.get("limit") or 80
-        self.pill.set(frac(st.get("level")), col, frac(limit))
-        self.number.setText(f"{st['level']:.0f}" if playing(st) else "--")
-        self.dot.setStyleSheet(f"QLabel {{ background: {col.name()}; border-radius: 6px; }}")
-        self.status.setText(status_text(st))
+        self._show_level(st)
         cur = next((d for d in st.get("devices") or [] if d.get("description") == st.get("device")), None)
         self.note.setText(f"Above {limit:.0f} dB. Listening this loud for a long time can damage your hearing."
                           if is_loud(st) else

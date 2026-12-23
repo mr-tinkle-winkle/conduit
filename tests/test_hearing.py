@@ -212,6 +212,71 @@ def test_server():
     srv.close()
 
 
+def test_live_meter():
+    print("-- the 60 fps meter (/level)")
+    import socket
+    import urllib.request
+    import numpy as np
+    tmp_env()
+    d = dump(node(40, "bluez_output.X", "Buds", **{"device.api": "bluez5"}, vols=(0.5, 0.5)),
+             monitor(100, 40, "FL"), monitor(101, 40, "FR"))
+    tap = h.Tap({"id": 40, "name": "bluez_output.X", "monitor_ports": []})
+    x = sine(1000, 0.5).astype(np.float32).tobytes()         # one BLOCK of stereo -6 dBFS
+    an = h.Analyzer()
+    tap.feed(x, an)
+    check(tap.fresh == [] and tap.recent == b"", "not measured per chunk while nobody watches")
+    tap.set_live(True)
+    chunk = 341 * 8                                          # ~21 ms at 16 kHz, like PipeWire's quantum
+    stream = x * 3
+    for i in range(0, len(stream) - 5, chunk - 3):           # chunks that split frames, too
+        tap.feed(stream[i:i + chunk - 3], an)
+    check(len(tap.fresh) >= 4, f"a reading per chunk once the window is full ({len(tap.fresh)} readings)")
+    check(all(abs(float(m[0]) - float(an.mean_square(sine(1000, 0.5))[0])) < 0.02 * float(m[0]) for m, _s in tap.fresh),
+          "split frames reassembled: every reading is the same tone")
+    tap.set_live(False)
+    check(tap.fresh == [] and tap.recent == b"", "off again: buffers dropped")
+
+    svc = h.Service.__new__(h.Service)
+    svc.analyzer = an
+    svc.settings = h.load_settings()
+    svc.history = h.History()
+    svc.outputs = {o["id"]: o for o in h.outputs_from_dump(d, svc.settings)}
+    svc.taps = {40: tap}
+    svc.display, svc.levels, svc.last_audio = {}, {}, {}
+    svc.live_display, svc.live_last, svc.live_until = {}, {}, 0.0
+    svc.live_body = b"{}"
+    check(not svc.watched(), "nobody watching at first")
+    svc.watch()
+    check(svc.watched(), "asking for /level turns the fast meter on for a second")
+    ms = an.mean_square(sine(1000, 0.5))
+    for k in range(150):                                     # ~3 s of 21 ms chunks
+        tap.fresh = [(ms, 341 / h.RATE)]
+        svc.live_tick(100.0 + k * 0.021, time.time())
+    lv = json.loads(svc.live_body)
+    check(lv["live"] and abs(lv["level"] - 87.96) < 0.3 and lv["status"] == "loud" and lv["device"] == "Buds",
+          f"same number as the slow meter: {lv['level']} dB on Buds")
+    tap.fresh = [(ms * 0, 341 / h.RATE)] * 3
+    svc.live_tick(104.0, time.time())
+    lv2 = json.loads(svc.live_body)["level"]
+    check(lv2 < lv["level"] - 0.5 and lv2 > 60, f"falls smoothly when it goes quiet ({lv2} dB after 64 ms)")
+    tap.blocks = [ms] * 2
+    svc.live_display[40] = 10 ** 7.0
+    _sid, lvl = svc.tick(104.05, time.time())
+    check(abs(lvl - 70.0) < 0.01, "while watched, the full status shows the fast meter's number (no flicker)")
+
+    sk = socket.socket(); sk.bind(("127.0.0.1", 0)); port = sk.getsockname()[1]; sk.close()
+    svc.live_until = 0.0
+    srv = h._StatusServer(port, on_level=svc.watch)
+    body = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/level", timeout=2).read())
+    check(body.get("live") is True and svc.watched(), "GET /level serves the meter and keeps it measuring")
+    t0 = time.monotonic()
+    for _ in range(60):
+        urllib.request.urlopen(f"http://127.0.0.1:{port}/level", timeout=2).read()
+    dt = (time.monotonic() - t0) / 60
+    check(dt < 0.016, f"cheap enough for 60 a second ({dt * 1000:.2f} ms a request)")
+    srv.close()
+
+
 def test_cli():
     print("-- conduit-hearing set / status")
     d = tmp_env()
@@ -246,6 +311,7 @@ if __name__ == "__main__":
     test_devices()
     test_service()
     test_server()
+    test_live_meter()
     test_cli()
     print(f"\n{len(FAILS)} FAILED" if FAILS else "\nall passed")
     sys.exit(1 if FAILS else 0)

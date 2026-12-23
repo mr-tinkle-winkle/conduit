@@ -30,7 +30,8 @@ MouseArea {
             anchors.verticalCenter: parent.verticalCenter
             height: Math.round(row.height * 0.72)
             width: Math.max(4, Math.round(height * 0.26))
-            value: root.frac(root.st.level)
+            value: root.frac(root.level)
+            glide: root.liveFresh ? 50 : 110
             fill: root.levelColor
         }
     }

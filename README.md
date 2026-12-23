@@ -609,8 +609,12 @@ Linux only knows the digital level and the volume, so each device has a **calibr
 loud it plays a full-scale tone at 100% volume (100 dB by default; most headphones are
 95-110 dB, see the "max SPL" or sensitivity spec). With nothing playing it does no work.
 History is kept per hour for 8 days in `~/.local/state/conduit/hearing-history.json`. The
-widget reads the live level ten times a second from the service at `127.0.0.1:47823/status`
-(local only; `CONDUIT_HEARING_PORT` changes it), falling back to the status file.
+widget reads the live state ten times a second from the service at `127.0.0.1:47823/status`
+(local only; `CONDUIT_HEARING_PORT` changes it), falling back to the status file. While a meter
+is on screen (the widget's popup, its panel pill while something plays, or Conduit's Headphone
+Level window) it also polls `/level` 60 times a second; asking is what makes the service measure
+every chunk PipeWire hands it (a sliding 64 ms window, ~47 new readings a second) instead of
+every 64 ms, and it drops back a second after the last ask.
 
 ```
 conduit-hearing status                      # what the widget shows, as JSON

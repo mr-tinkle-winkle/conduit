@@ -71,7 +71,8 @@ Item {
             LevelPill {
                 Layout.preferredWidth: gu * 3.4
                 Layout.preferredHeight: gu * 10
-                value: root.frac(st.level)
+                value: root.frac(root.level)
+                glide: root.liveFresh ? 50 : 110
                 fill: root.levelColor
                 mark: root.frac(root.limit)
             }
@@ -82,7 +83,7 @@ Item {
                 RowLayout {
                     spacing: gu * 0.2
                     PC3.Label {
-                        text: root.playing ? Math.round(st.level) : "--"
+                        text: root.playing ? Math.round(root.level) : "--"
                         font.pixelSize: gu * 3.4
                         font.weight: Font.DemiBold
                         font.features: { "tnum": 1 }

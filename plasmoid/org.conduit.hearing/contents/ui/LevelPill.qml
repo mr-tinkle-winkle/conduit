@@ -7,6 +7,7 @@ Rectangle {
     property real value: 0              // 0..1
     property color fill: "#34C759"
     property real mark: -1              // 0..1: a tick (the Loud threshold), -1 for none
+    property int glide: 110             // ms to glide to a new value (short when updates come at 60 fps)
     radius: width / 2
     color: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.16)
     clip: true
@@ -16,8 +17,8 @@ Rectangle {
         height: pill.value <= 0 ? 0 : Math.max(pill.width, pill.height * pill.value)
         radius: pill.radius
         color: pill.fill
-        // glides between the 10-a-second updates instead of stepping
-        Behavior on height { SmoothedAnimation { velocity: -1; duration: 110 } }
+        // glides between updates instead of stepping
+        Behavior on height { SmoothedAnimation { velocity: -1; duration: pill.glide } }
         Behavior on color { ColorAnimation { duration: 250 } }
     }
     Rectangle {

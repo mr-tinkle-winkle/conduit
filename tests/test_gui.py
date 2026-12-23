@@ -377,6 +377,18 @@ check(conduit_hearing.load_settings()["devices"]["alsa_output.a"]["kind"] == "he
 _hp = hv.open_panel(None, w.c); QTest.qWait(100)
 check(_hp.number.text() == "88" and _hp.status.text() == "Loud" and _hp.lim_on.isChecked() and _hp.lim.value() == 90,
       "the Headphone Level window shows the same as the widget")
+check(_hp._fast.isActive() and _hp._fast.interval() == 2000, "no service serving /level here: asks only every 2 s")
+_lv = {"running": True, "live": True, "level": 71.6, "status": "ok", "device": "Analog"}
+_orig_rl = hv.read_level
+hv.read_level = lambda: _lv
+QTest.qWait(2100)
+check(_hp._fast.interval() == 16, "the meter itself polls at 60 fps once the service answers")
+check(_hp.number.text() == "72" and _hp.status.text() == "OK", "...showing each fast reading as it comes")
+_hp.refresh(); check(_hp.number.text() == "72", "the slower full refresh doesn't snap it back to an older level")
+hv.read_level = lambda: None
+QTest.qWait(60)
+check(_hp._fast.interval() == 2000, "no fast feed (older service): stops asking 60 times a second")
+hv.read_level = _orig_rl
 _hp.lim.setValue(95); QTest.qWait(250)
 check(core.load_state()["speaker"]["limiter"]["db"] == 95.0, "...and its Reduce Loud Audio slider works")
 _hp.close(); w._restore(); QTest.qWait(50)
