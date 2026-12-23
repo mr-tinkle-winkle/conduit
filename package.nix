@@ -32,7 +32,7 @@ let
 in
 stdenvNoCC.mkDerivation {
   pname = "conduit";
-  version = "2.13.4";
+  version = "2.13.5";
   inherit src;
   nativeBuildInputs = [ makeWrapper imagemagick ];
   dontBuild = true;

@@ -132,7 +132,7 @@ class SpectrumTap(QObject):
                  f'stream.capture.sink = {"true" if is_sink else "false"} }}')
         self._cmds = [
             ["pw-record", "--target", node_name, "--rate", str(RATE), "--channels", "1", "--format", "f32",
-             "--latency", "20ms", "--raw", "-P", props, "-"],
+             "--latency", "40ms", "--raw", "-P", props, "-"],
             ["parec", f"--device={node_name}{'.monitor' if is_sink else ''}", "--format=float32le",
              f"--rate={RATE}", "--channels=1", "--raw", "--latency-msec=30",
              "--client-name=Conduit Analyser", "--property=node.name=conduit_spectrum"],

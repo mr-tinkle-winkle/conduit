@@ -40,7 +40,9 @@ CHANNELS = 2
 MODEL_FILES = {"dpdfnet2": "dpdfnet2_48khz_hr.onnx", "dpdfnet8": "dpdfnet8_48khz_hr.onnx"}
 HF_URL = "https://huggingface.co/Ceva-IP/DPDFNet/resolve/main/onnx/{file}?download=true"
 ATTN_FRAME_OFFSET = 4          # frames between a noisy spectrum and the enhanced one made from it
-MAX_QUEUED_S = 0.12            # if pw-play falls this far behind, drop audio instead of lagging
+MAX_QUEUED_S = 0.25            # if pw-play falls this far behind, catch up (one hop, faded)
+CUSHION_FRAMES = 2048          # ~43 ms primed into pw-play: a busy CPU doesn't starve it (crackle)
+FADE = 48                      # 1 ms fade-in after a dropped hop: no click where audio was cut
 
 
 def log(msg):
@@ -160,7 +162,10 @@ def _die_with_parent():
         pass
 
 
-def pw_commands(in_name, out_name, description, latency="10ms"):
+def pw_commands(in_name, out_name, description, latency="1024"):
+    """`latency` in samples: 1024 is PipeWire's usual quantum.  (10 ms used to pull the whole
+    audio graph down to tiny buffers, which crackles -- "pixelly" pops -- whenever the CPU is busy,
+    e.g. right after a rebuild.)"""
     desc = description.replace('"', "'")
     common = ["--target", "0", "--rate", str(RATE), "--channels", str(CHANNELS), "--format", "f32",
               "--latency", latency, "--raw"]
@@ -240,9 +245,15 @@ class Pump:
                     y = enh.process_hop(x.mean(axis=1))
                 out.append(np.repeat(y[:, None], CHANNELS, axis=1).astype(np.float32).tobytes())
             if out:
-                if queued_bytes(self.dst.fileno()) > max_q:
-                    self.dropped += 1                 # pw-play stalled: don't build up delay
-                    continue
+                if len(out) > 1 and queued_bytes(self.dst.fileno()) > max_q:
+                    # pw-play fell behind: catch up by ONE hop (10 ms), faded back in -- not a
+                    # whole batch cut out mid-waveform, which pops
+                    self.dropped += 1
+                    out = out[1:]
+                    first = np.frombuffer(out[0], dtype=np.float32).reshape(-1, CHANNELS).copy()
+                    n = min(FADE, first.shape[0])
+                    first[:n] *= np.linspace(0.0, 1.0, n, dtype=np.float32)[:, None]
+                    out[0] = first.tobytes()
                 self.dst.write(b"".join(out))
                 self.dst.flush()
 
@@ -276,7 +287,7 @@ def main(argv=None):
 
     pump = Pump(rec.stdout.fileno(), play.stdin)
     pump.set_strength(a.strength)
-    pump.prime(1024)              # a quantum of cushion so pw-play isn't starved between cycles
+    pump.prime(CUSHION_FRAMES)    # cushion so pw-play isn't starved when this process is late
 
     def load():
         try:

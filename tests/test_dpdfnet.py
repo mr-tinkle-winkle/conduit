@@ -135,6 +135,33 @@ def test_pump():
     check(not t.is_alive(), "ends when pw-record's stream closes")
 
 
+def test_catch_up():
+    import numpy as np
+    print("-- falling behind: catch up quietly")
+    r_in, w_in = os.pipe()
+    r_out, w_out = os.pipe()
+    dst = os.fdopen(w_out, "wb")
+    pump = dp.Pump(r_in, dst)                           # pass-through (no model): easy to check
+    real = dp.queued_bytes
+    dp.queued_bytes = lambda fd: 10 ** 9                # pw-play looks badly behind
+    try:
+        t = threading.Thread(target=pump.run, daemon=True)
+        t.start()
+        sig = np.full((480 * 5, 2), 0.5, np.float32)    # 5 hops in one read
+        os.write(w_in, sig.tobytes())
+        got = np.frombuffer(os.read(r_out, 480 * 5 * 8), dtype=np.float32).reshape(-1, 2)
+    finally:
+        dp.queued_bytes = real
+    check(got.shape[0] == 480 * 4 and pump.dropped == 1, f"drops ONE 10 ms hop, not the batch ({got.shape[0] // 480} of 5 kept)")
+    check(got[0, 0] == 0.0 and abs(got[dp.FADE - 1, 0] - 0.5) < 1e-6 and np.all(got[dp.FADE:, 0] == 0.5),
+          "...faded back in over 1 ms (no click where it was cut)")
+    os.close(w_in)
+    rec, play = dp.pw_commands("a", "b", "c")
+    check(rec[rec.index("--latency") + 1] == "1024" and play[play.index("--latency") + 1] == "1024",
+          "asks for PipeWire's usual 1024-sample buffers, not 10 ms (tiny buffers crackle when the CPU is busy)")
+    check(dp.CUSHION_FRAMES >= 2048, "~43 ms of cushion primed")
+
+
 def test_commands():
     print("-- pw-record / pw-play")
     rec, play = dp.pw_commands("conduit_ns_mic_dpdfnet_in", "conduit_ns_mic_dpdfnet_out", 'Conduit "NS"')
@@ -165,6 +192,7 @@ if __name__ == "__main__":
         sys.exit(0)
     test_enhancer()
     test_pump()
+    test_catch_up()
     test_commands()
     print(f"\n{len(FAILS)} FAILED" if FAILS else "\nall passed")
     sys.exit(1 if FAILS else 0)
