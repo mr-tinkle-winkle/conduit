@@ -431,10 +431,11 @@ class _StatusServer:
     widget polls this ten times a second; reading the status file meant starting a process
     (`cat`) every time, which is why it used to update so slowly."""
 
-    def __init__(self, port=HTTP_PORT):
+    def __init__(self, port=HTTP_PORT, on_set=None):
         import http.server
         import threading
         self.body = b'{"running":true}'
+        self.on_set = on_set
         outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -447,6 +448,28 @@ class _StatusServer:
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                """POST /set {"args": ["limiter", "on"]} -- the widget's settings, applied here
+                (no process per change, and the reply says whether it worked)."""
+                if self.path.split("?")[0] != "/set" or outer.on_set is None:
+                    self.send_error(404)
+                    return
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    args = json.loads(self.rfile.read(n) or b"{}").get("args")
+                    if not isinstance(args, list) or not all(isinstance(a, (str, int, float)) for a in args):
+                        raise ValueError("args must be a list")
+                    ok, msg = outer.on_set([str(a) for a in args])
+                except (ValueError, OSError) as e:
+                    ok, msg = False, str(e)
+                body = json.dumps({"ok": ok, "error": None if ok else msg}).encode()
+                self.send_response(200 if ok else 400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
                 self.send_header("Access-Control-Allow-Origin", "*")
                 self.end_headers()
                 self.wfile.write(body)
@@ -468,6 +491,8 @@ class _StatusServer:
     def close(self):
         if self.httpd is not None:
             self.httpd.shutdown()
+            self.httpd.server_close()
+            self.httpd = None
 
 
 class Service:
@@ -494,6 +519,7 @@ class Service:
         self.last_save = time.monotonic()
         self.server = None
         self._summary = (0.0, None)          # (when, History.summary) -- recomputed every 5 s
+        self._changed = False                # a setting changed (the widget): republish now
 
     def _mtime(self):
         try:
@@ -621,12 +647,31 @@ class Service:
         except (OSError, subprocess.SubprocessError):
             log("notify-send isn't available")
 
+    def apply_setting(self, args):
+        """A setting from the widget (HTTP thread): written exactly like `conduit-hearing set`,
+        then the main loop reloads and republishes within a tick."""
+        try:
+            cmd_set(args)
+        except SystemExit as e:
+            return False, str(e).splitlines()[0] if str(e) else "invalid setting"
+        except (OSError, ValueError) as e:
+            return False, str(e)
+        log(f"set {' '.join(args)}")
+        self._changed = True
+        return True, ""
+
     def loop(self):
         log("started")
-        self.server = _StatusServer()
+        self.server = _StatusServer(on_set=self.apply_setting)
         while True:
             now = time.monotonic()
             busy = any(now - t < 2.0 for t in self.last_audio.values())
+            changed, self._changed = self._changed, False
+            if changed:                            # a setting just changed: show it right away
+                self.settings, self.settings_mtime = load_settings(), self._mtime()
+                self._summary = (0.0, None)
+                self.last_discover = -1e9
+                self.last_status = -1e9
             if now - self.last_discover > (self.DISCOVER_BUSY_S if busy else self.DISCOVER_IDLE_S):
                 m = self._mtime()
                 if m != self.settings_mtime:

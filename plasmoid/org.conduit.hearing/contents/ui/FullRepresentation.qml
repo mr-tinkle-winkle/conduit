@@ -220,14 +220,12 @@ Item {
                 }
                 PC3.Switch {
                     id: limSwitch
-                    onToggled: { root.set(["limiter", checked ? "on" : "off"]); swHold.restart() }
+                    onToggled: root.set(["limiter", checked ? "on" : "off"])
                 }
                 Binding {
                     target: limSwitch; property: "checked"; value: limBox.lim.enabled
-                    when: !swHold.running
                     restoreMode: Binding.RestoreNone
                 }
-                Timer { id: swHold; interval: 1500 }
             }
             RowLayout {
                 visible: limSwitch.checked
@@ -238,23 +236,22 @@ Item {
                     Layout.fillWidth: true
                     from: 60; to: 110; stepSize: 1
                     onMoved: limCommit.restart()
-                    onPressedChanged: if (!pressed) { limCommit.stop(); root.set(["limiter-db", Math.round(value)]); limHold.restart() }
+                    onPressedChanged: if (!pressed) { limCommit.stop(); root.set(["limiter-db", Math.round(value)]) }
                 }
                 // follow the saved level, but never while you're dragging (the status refreshes
                 // every half second and would yank the handle back) or just after you let go
                 Binding {
                     target: limSlider; property: "value"; value: limBox.lim.db
-                    when: !limSlider.pressed && !limCommit.running && !limHold.running
+                    when: !limSlider.pressed && !limCommit.running
                     restoreMode: Binding.RestoreNone
                 }
-                Timer { id: limHold; interval: 1500 }
                 PC3.Label {
                     text: i18n("%1 dB", Math.round(limSlider.value))
                     font.features: { "tnum": 1 }
                     Layout.preferredWidth: gu * 3
                     horizontalAlignment: Text.AlignRight
                 }
-                Timer { id: limCommit; interval: 150; onTriggered: { root.set(["limiter-db", Math.round(limSlider.value)]); limHold.restart() } }
+                Timer { id: limCommit; interval: 150; onTriggered: root.set(["limiter-db", Math.round(limSlider.value)]) }
             }
             // elastic: squeezed above the level instead of cut off (louder stays louder, much less so)
             RowLayout {
@@ -263,14 +260,12 @@ Item {
                 PC3.CheckBox {
                     id: elasticBox
                     text: i18n("Elastic")
-                    onToggled: { root.set(["limiter-style", checked ? "elastic" : "hard"]); elHold.restart() }
+                    onToggled: root.set(["limiter-style", checked ? "elastic" : "hard"])
                 }
                 Binding {
                     target: elasticBox; property: "checked"; value: limBox.lim.style === "elastic"
-                    when: !elHold.running
                     restoreMode: Binding.RestoreNone
                 }
-                Timer { id: elHold; interval: 1500 }
                 PC3.ComboBox {
                     id: ratioBox
                     visible: elasticBox.checked
@@ -354,6 +349,13 @@ Item {
                     }
                 }
             }
+        }
+        PC3.Label {
+            text: i18n("Headphone Level %1", root.widgetVersion)
+            visible: root.widgetVersion !== ""
+            opacity: 0.4
+            font.pixelSize: gu * 0.65
+            Layout.alignment: Qt.AlignRight
         }
     }
 }

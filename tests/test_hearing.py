@@ -182,6 +182,31 @@ def test_server():
         check(False, "only /status")
     except Exception:
         check(True, "only /status")
+    srv.close()
+    sk = socket.socket(); sk.bind(("127.0.0.1", 0)); port = sk.getsockname()[1]; sk.close()
+    # settings straight from the widget
+    d = tmp_env()
+    (d / "config" / "conduit").mkdir(parents=True, exist_ok=True)
+    (d / "config" / "conduit" / "state.json").write_text(json.dumps({"version": 2, "speaker": {"volume": 1.0}}))
+    svc = h.Service.__new__(h.Service)
+    svc._changed = False
+    srv = h._StatusServer(port, on_set=svc.apply_setting)
+
+    def post(args):
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/set", data=json.dumps({"args": args}).encode(),
+                                     method="POST")
+        try:
+            return json.loads(urllib.request.urlopen(req, timeout=2).read())
+        except urllib.error.HTTPError as e:
+            return json.loads(e.read())
+    import urllib.error
+    r = post(["limiter-style", "elastic"])
+    check(r == {"ok": True, "error": None} and h.limiter_settings()["style"] == "elastic" and svc._changed,
+          "POST /set applies a setting and asks for an immediate republish")
+    post(["limiter", "on"]); post(["limiter-db", 72])
+    check(h.limiter_settings()["enabled"] and h.limiter_settings()["db"] == 72.0, "numbers too")
+    r = post(["nonsense", "x"])
+    check(r["ok"] is False and r["error"], f"a bad setting says so instead of failing silently ({r['error']!r})")
     busy = h._StatusServer(port)
     check(busy.httpd is None, "port taken: falls back to the status file instead of failing")
     srv.close()

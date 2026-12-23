@@ -863,6 +863,12 @@ def test_limiter():
         peak = ctl["lim:Limit (dB)"] + 20 * math.log10(ctl["post_l:Gain 1"])
         check(abs(peak - (85 - 118)) < 0.05, f"a louder device's calibration lowers it past -20 dBFS ({peak:.2f})")
         check(len([t for t in configs if "fastLookaheadLimiter" in t]) == 1, "all live: never restarted")
+        # an app sent straight to the output (around the Virtual Speaker) is held down too
+        for ch in ("FL", "FR"):
+            pw.link(pw.port(ids["spotify"], "output", ch), pw.port(ids["ryzen_sink"], "input", ch))
+        cycles(pw, 3, rt)
+        check(not links_between(pw, ids["spotify"], ids["ryzen_sink"]) and links_between(pw, ids["spotify"], lin),
+              "Reduce Loud Audio catches an app WirePlumber sent straight to the output")
         # the soundboard goes through the limiter
         st = core.load_state(); core.set_soundboard(st, "speaker", True) if hasattr(core, "set_soundboard") else st["speaker"].update(soundboard=True)
         core.save_state(st)
@@ -928,6 +934,12 @@ def test_cell_limiters():
         rin, rout = (pw.node_by_name(n) for n in core.limiter_names(ry["id"]))
         check(rin is not None and links_between(pw, ids["vspk"], rin) and links_between(pw, rout, ids["ryzen_sink"])
               and not links_between(pw, ids["vspk"], ids["ryzen_sink"]), "an output: Virtual Speaker -> its limiter -> the output")
+        # an app WirePlumber sent straight to the output (not through the Virtual Speaker) is caught too
+        for ch in ("FL", "FR"):
+            pw.link(pw.port(ids["spotify"], "output", ch), pw.port(ids["ryzen_sink"], "input", ch))
+        cycles(pw, 3, rt)
+        check(not links_between(pw, ids["spotify"], ids["ryzen_sink"]) and links_between(pw, ids["spotify"], rin),
+              "an app linked straight to the output goes through its limiter instead")
         # speakers that something also records from (Afterglow, a listen link) still limit what plays
         st = core.load_state()
         rec = core.new_cell(st, "Chromium input", "speaker")

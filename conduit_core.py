@@ -1522,6 +1522,27 @@ class Plan:
         self.loops = set()            # link ids not made: they would close a feedback loop
 
 
+def _capture_into_limiter(plan, snap, device, lin, lout):
+    """A limit on an output device covers *everything* going into it -- not just the links
+    Conduit made: apps WirePlumber sent straight to it (it remembers each app's output), the
+    soundboard, listen loopbacks.  Each such link is moved onto the limiter's input (same
+    channel) and the direct one removed, so nothing reaches the device around the limit."""
+    pt = snap.port_owner
+    chan = {pid: ch for pid, ch in device.input_ports}
+    into = {ch: pid for pid, ch in lin.input_ports}
+    if not into:
+        return
+    first = next(iter(into.values()))
+    for o, i in snap.links:
+        if i not in chan:
+            continue
+        src = pt.get(o)
+        if src is None or src in (lout.id, lin.id) or src in plan.blocked_nodes:
+            continue
+        plan.managed_pairs.add((src, device.id))
+        plan.desired.add((o, into.get(chan[i]) or into.get("FL" if chan[i] in ("MONO", "FC") else chan[i]) or first))
+
+
 def compute_plan(state: dict, snap: Snapshot) -> Plan:
     plan = Plan()
     if not snap.ok:
@@ -1542,6 +1563,7 @@ def compute_plan(state: dict, snap: Snapshot) -> Plan:
         plan.managed_pairs.add((src.id, dst.id))
 
     # -- hub plumbing: base -> [equaliser] -> [noise suppression] -> (mic tap)
+    hub_limits = []                  # the Virtual Speaker's limiter (Reduce Loud Audio), if on
     for box in all_boxes(state):
         base = hub_base_node(state, box, snap)
         if base is None:
@@ -1555,6 +1577,8 @@ def compute_plan(state: dict, snap: Snapshot) -> Plan:
         if lin is not None and lout is not None:
             add_internal(out, lin)
             out = lout
+            if box == "speaker":
+                hub_limits.append((lin, lout))
         if box == "mic":
             plan.mic_default = out
         ns_out = None
@@ -1572,6 +1596,17 @@ def compute_plan(state: dict, snap: Snapshot) -> Plan:
         if c and c.get("as_microphone"):
             add_internal(ns_out or out, snap.by_name.get(custom_mic_node_name(c["id"])))
 
+    # -- Reduce Loud Audio (the Virtual Speaker's limit) covers everything you hear: apps that
+    # WirePlumber sent straight to one of its outputs go through it too (unless that output has
+    # its own limit, which then covers it)
+    for lin, lout in hub_limits:
+        for l in state["links"]:
+            if l["src"] != HUB_SPEAKER or limiter_on(state, l["dst"]):
+                continue
+            for n in cell_nodes(state, l["dst"], "in", snap):
+                if n.media_class.startswith("Audio/Sink") and not n.is_ours and n.id not in plan.blocked_nodes:
+                    _capture_into_limiter(plan, snap, n, lin, lout)
+
     # -- per app / device limiters: spliced between the cell and its links
     cell_limits = {}                 # cell id -> (side, limiter in, limiter out, the cell's nodes)
     for c in state["cells"]:
@@ -1586,6 +1621,7 @@ def compute_plan(state: dict, snap: Snapshot) -> Plan:
                 add_internal(n, lin)            # what it plays -> the limiter -> its links
             else:
                 add_internal(lout, n)           # its links -> the limiter -> the output
+                _capture_into_limiter(plan, snap, n, lin, lout)
 
     # -- configured links
     for l in state["links"]:

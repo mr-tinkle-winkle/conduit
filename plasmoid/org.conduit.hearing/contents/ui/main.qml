@@ -53,9 +53,66 @@ PlasmoidItem {
     property bool liveFeed: true          // false: the service isn't serving, read the file
     property bool inFlight: false
 
+    // -- what you just changed stays on screen until the service reports it back (or 4 s pass):
+    // a status that left before your change arrived can't snap a control back any more
+    property var pending: ({})
+    readonly property string widgetVersion: Plasmoid.metaData ? Plasmoid.metaData.version : ""
+
+    function pathFor(args) {
+        switch (args[0]) {
+        case "limiter": return ["limiter.enabled", args[1] === "on"]
+        case "limiter-db": return ["limiter.db", Number(args[1])]
+        case "limiter-style": return ["limiter.style", args[1]]
+        case "limiter-ratio": return ["limiter.ratio", Number(args[1])]
+        case "kind": return ["dev:" + args[1] + ":kind", args[2]]
+        case "calibration": return ["dev:" + args[1] + ":calibration", Number(args[2])]
+        }
+        return null
+    }
+    function readPath(v, path) {
+        if (path.startsWith("dev:")) {
+            const parts = path.split(":"), name = parts.slice(1, -1).join(":"), field = parts[parts.length - 1]
+            const d = (v.devices || []).find(x => x.name === name)
+            return d ? d[field] : undefined
+        }
+        const [a, b] = path.split(".")
+        return v[a] ? v[a][b] : undefined
+    }
+    function writePath(v, path, value) {
+        if (path.startsWith("dev:")) {
+            const parts = path.split(":"), name = parts.slice(1, -1).join(":"), field = parts[parts.length - 1]
+            v.devices = (v.devices || []).map(d => {
+                if (d.name !== name) return d
+                const n = Object.assign({}, d)
+                n[field] = value
+                if (field === "kind")
+                    n.counted = (value === "auto" ? d.auto : value) === "headphones"
+                return n
+            })
+            return
+        }
+        const [a, b] = path.split(".")
+        v[a] = Object.assign({}, v[a] || {})
+        v[a][b] = value
+    }
+    function overlay(v) {
+        const now = Date.now(), keep = {}
+        for (const path in root.pending) {
+            const p = root.pending[path]
+            if (now > p.until) continue                         // gave up waiting: trust the service
+            const cur = readPath(v, path)
+            if (cur === p.value || (typeof cur === "number" && Math.abs(cur - p.value) < 1e-6))
+                continue                                        // confirmed
+            writePath(v, path, p.value)
+            keep[path] = p
+        }
+        root.pending = keep
+        return v
+    }
+
     function accept(text) {
         try {
-            const v = JSON.parse(text)
+            const v = root.overlay(JSON.parse(text))
             // a status older than 15 s: the service stopped without cleaning up
             if (v.running && v.t && Date.now() / 1000 - v.t > 15)
                 v.running = false
@@ -131,5 +188,44 @@ PlasmoidItem {
         }
     }
     function quote(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'" }
-    function set(args) { setter.connectSource("conduit-hearing set " + args.map(quote).join(" ")) }
+    function set(args) {
+        args = args.map(String)
+        const pv = pathFor(args)
+        if (pv) {                                     // show it now, keep it shown until confirmed
+            const p = Object.assign({}, root.pending)
+            p[pv[0]] = { value: pv[1], until: Date.now() + 4000 }
+            root.pending = p
+            // shown now -- but only the service's own reports can confirm it (accept())
+            const v = JSON.parse(JSON.stringify(root.st))
+            root.writePath(v, pv[0], pv[1])
+            root.st = v
+            if (pv[0].startsWith("dev:")) {
+                root.devices = (v.devices || []).map(d => Object.assign({}, d, { level: null }))
+                root.devicesKey = JSON.stringify(root.devices)
+            }
+        }
+        // straight to the service (applied and republished within a tick); the command if it's
+        // not reachable
+        const xhr = new XMLHttpRequest()
+        xhr.timeout = 1500
+        xhr.onreadystatechange = function () {
+            if (xhr.readyState !== XMLHttpRequest.DONE)
+                return
+            if (xhr.status === 200) {
+                root.poll()
+            } else if (xhr.status === 400) {          // it said no: don't pretend it worked
+                if (pv) {
+                    const p = Object.assign({}, root.pending)
+                    delete p[pv[0]]
+                    root.pending = p
+                }
+                root.poll()
+            } else {
+                setter.connectSource("conduit-hearing set " + args.map(quote).join(" "))
+            }
+        }
+        xhr.open("POST", root.statusUrl.replace("/status", "/set"))
+        xhr.setRequestHeader("Content-Type", "application/json")
+        xhr.send(JSON.stringify({ args: args }))
+    }
 }
