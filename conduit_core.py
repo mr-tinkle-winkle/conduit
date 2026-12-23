@@ -1520,6 +1520,8 @@ class Plan:
         self.mic_default = None       # node the system default source should be
         self.gain_nodes = set()       # node ids of our gain nodes
         self.loops = set()            # link ids not made: they would close a feedback loop
+        self.redirects = {}           # app stream node id -> (limiter in name, the device it was playing to)
+        self.active_limiters = set()  # names of the limiter inputs this plan uses
 
 
 def _capture_into_limiter(plan, snap, device, lin, lout):
@@ -1530,6 +1532,7 @@ def _capture_into_limiter(plan, snap, device, lin, lout):
     pt = snap.port_owner
     chan = {pid: ch for pid, ch in device.input_ports}
     into = {ch: pid for pid, ch in lin.input_ports}
+    plan.active_limiters.add(lin.name)
     if not into:
         return
     first = next(iter(into.values()))
@@ -1541,6 +1544,11 @@ def _capture_into_limiter(plan, snap, device, lin, lout):
             continue
         plan.managed_pairs.add((src, device.id))
         plan.desired.add((o, into.get(chan[i]) or into.get("FL" if chan[i] in ("MONO", "FC") else chan[i]) or first))
+        n = snap.nodes.get(src)
+        if n is not None and not n.is_ours and n.media_class.startswith("Stream/Output"):
+            # an app WirePlumber links: moving its link alone isn't enough (WirePlumber puts
+            # its own back) -- the daemon retargets the app to the limiter (see StreamMoves)
+            plan.redirects[src] = (lin.name, device.name)
 
 
 def compute_plan(state: dict, snap: Snapshot) -> Plan:

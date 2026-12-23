@@ -934,12 +934,17 @@ def test_cell_limiters():
         rin, rout = (pw.node_by_name(n) for n in core.limiter_names(ry["id"]))
         check(rin is not None and links_between(pw, ids["vspk"], rin) and links_between(pw, rout, ids["ryzen_sink"])
               and not links_between(pw, ids["vspk"], ids["ryzen_sink"]), "an output: Virtual Speaker -> its limiter -> the output")
-        # an app WirePlumber sent straight to the output (not through the Virtual Speaker) is caught too
-        for ch in ("FL", "FR"):
-            pw.link(pw.port(ids["spotify"], "output", ch), pw.port(ids["ryzen_sink"], "input", ch))
-        cycles(pw, 3, rt)
+        # an app WirePlumber sends straight to the output (it remembers the app's output) is caught
+        # too -- and WirePlumber re-making its link every time it's removed doesn't win
+        pw.wp_targets[ids["spotify"]] = "alsa_output.ryzen"
+        pw.wireplumber()
+        for _ in range(4):
+            cycles(pw, 1, rt)
+            pw.wireplumber()
+        check(pw.metadata.get((ids["spotify"], "target.object")) == core.limiter_names(ry["id"])[0],
+              "the app is retargeted to the limiter (what moving it in the volume settings does)")
         check(not links_between(pw, ids["spotify"], ids["ryzen_sink"]) and links_between(pw, ids["spotify"], rin),
-              "an app linked straight to the output goes through its limiter instead")
+              "...so WirePlumber stops putting the direct link back: it plays through the limiter")
         # speakers that something also records from (Afterglow, a listen link) still limit what plays
         st = core.load_state()
         rec = core.new_cell(st, "Chromium input", "speaker")
@@ -968,6 +973,8 @@ def test_cell_limiters():
             core.set_limiter(st, t, enabled=False)
         core.save_state(st)
         cycles(pw, 5, rt)
+        check(pw.metadata.get((ids["spotify"], "target.object")) == "alsa_output.ryzen",
+              "limit off: the app goes back to the output it was playing to")
         check(not any(n["props"]["node.name"].startswith(core.LIMITER_NODE_PREFIX) for n in pw.nodes.values())
               and links_between(pw, ids["spotify"], ids["vspk"]) and links_between(pw, ids["vspk"], ids["ryzen_sink"]),
               "all off: every limiter gone, the links straight again")

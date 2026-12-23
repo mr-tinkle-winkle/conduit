@@ -984,17 +984,73 @@ def _save_link_cache(pairs, snap):
         pass
 
 
+class StreamMoves:
+    """Apps WirePlumber plays straight to a limited output are *retargeted* to the limiter
+    (WirePlumber's own "target.object", what moving an app in the volume settings does) --
+    removing their link isn't enough, WirePlumber just puts it back.  Each move is remembered
+    (~/.config/conduit/.limiter_moves.json) and undone -- back to the output it was playing to --
+    when that limiter goes away (turned off, deleted)."""
+
+    FILE_NAME = ".limiter_moves.json"
+
+    def __init__(self):
+        self.path = core.CONFIG_DIR / self.FILE_NAME
+        try:
+            raw = json.loads(self.path.read_text())
+            self.moved = {int(k): v for k, v in raw.items() if isinstance(v, dict)}
+        except (OSError, ValueError):
+            self.moved = {}
+
+    def _save(self):
+        try:
+            core.atomic_write_json(self.path, {str(k): v for k, v in self.moved.items()})
+        except OSError:
+            pass
+
+    def sync(self, plan, snap):
+        changed = False
+        for sid, (to, frm) in plan.redirects.items():
+            m = self.moved.get(sid)
+            if m is not None and m.get("to") == to:
+                continue
+            node = snap.nodes.get(sid)
+            r = run(["pw-metadata", str(sid), "target.object", to])
+            if r.returncode == 0:
+                log(f"limiter: sending {node.display_label if node else sid!r} through {to} (was {frm})")
+                self.moved[sid] = {"to": to, "from": (m or {}).get("from", frm),
+                                   "name": node.name if node else ""}
+                changed = True
+        for sid, m in list(self.moved.items()):
+            node = snap.nodes.get(sid)
+            if node is None or (m.get("name") and node.name != m["name"]):
+                del self.moved[sid]                 # the app's gone (ids aren't reused for it)
+                changed = True
+            elif m["to"] not in plan.active_limiters:
+                run(["pw-metadata", str(sid), "target.object", m["from"]])
+                log(f"limiter off: {node.display_label!r} back to {m['from']}")
+                del self.moved[sid]
+                changed = True
+        if changed:
+            self._save()
+
+
 def reconcile(plan, snap):
     prunable = plan.managed_pairs | _load_link_cache(snap)
     for o, i in snap.links:
         no, ni = snap.port_owner.get(o), snap.port_owner.get(i)
         if (o, i) in plan.forbidden or no in plan.blocked_nodes or ni in plan.blocked_nodes:
             pw_unlink(o, i)
-        elif (no, ni) in prunable and (o, i) not in plan.desired:
-            pw_unlink(o, i)
+    # new links before old ones go: a moved link never leaves a gap (or a stream with no link
+    # for WirePlumber to "fix")
     for o, i in plan.desired:
         if (o, i) not in snap.links:
             pw_link(o, i)
+    for o, i in snap.links:
+        no, ni = snap.port_owner.get(o), snap.port_owner.get(i)
+        if (o, i) in plan.forbidden or no in plan.blocked_nodes or ni in plan.blocked_nodes:
+            continue
+        if (no, ni) in prunable and (o, i) not in plan.desired:
+            pw_unlink(o, i)
     _save_link_cache(plan.managed_pairs, snap)
 
 
@@ -1326,6 +1382,7 @@ class Runtime:
         self.applied = Applied()
         self.eq = EqControl()
         self.volumes = VolumeMemory()
+        self.moves = StreamMoves()
 
 
 def print_inventory(snap):
@@ -1371,6 +1428,7 @@ def run_cycle(state, snap, rt, slow=True, now=None):
                 flush = flush or _was_linked(state, snap, l)
         rt.loops = set(plan.loops)
     reconcile(plan, snap)
+    rt.moves.sync(plan, snap)
     if flush:
         # The loop was live before we cut it.  Audio that went round it can blow up to inf /
         # NaN, and a biquad (equaliser) or RNNoise that has swallowed a NaN outputs silence

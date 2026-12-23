@@ -24,6 +24,8 @@ class FakePipeWire:
         self.links = {}        # id -> (out, in)
         self.volumes = {}
         self.mutes = {}
+        self.metadata = {}
+        self.wp_targets = {}
         self.defaults = []
         self.controls = {}     # node id -> filter-chain controls
         self.log = []
@@ -137,9 +139,31 @@ class FakePipeWire:
             elif cmd[1] == "set-default":
                 self.defaults.append(int(cmd[2]))
             return _Result()
+        if cmd[0] == "pw-metadata":
+            sid, key, value = int(cmd[1]), cmd[2], cmd[3]
+            self.metadata[(sid, key)] = value
+            if key == "target.object":
+                self.wp_targets[sid] = value        # WirePlumber now links it there
+            return _Result()
         if cmd[0] == "systemctl":
             return _Result()
         return _Result(127, err="unknown")
+
+    def wireplumber(self):
+        """WirePlumber's habit: a stream with a target it remembers but no link there gets its
+        link (back) -- whatever else unlinked it."""
+        for sid, target in self.wp_targets.items():
+            tid = self.node_by_name(target)
+            if sid not in self.nodes or tid is None:
+                continue
+            outs = [pid for pid, p in self.ports.items() if p["node"] == sid and p["dir"] == "output"]
+            ins = {p["channel"]: pid for pid, p in self.ports.items() if p["node"] == tid and p["dir"] == "input"}
+            if any(v[0] in outs and self.ports[v[1]]["node"] == tid for v in self.links.values()):
+                continue
+            for o in outs:
+                ch = self.ports[o]["channel"]
+                if ch in ins:
+                    self.link(o, ins[ch])
 
     def install(self, *modules):
         for m in modules:
