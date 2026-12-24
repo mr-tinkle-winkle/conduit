@@ -1246,7 +1246,68 @@ def norm_limiter(v) -> dict:
             "peak": max(LIMITER_PEAK_MIN, min(LIMITER_PEAK_MAX, _num(v.get("peak"), LIMITER_PEAK_DEFAULT))),
             "style": v.get("style") if v.get("style") in LIMITER_STYLES else "hard",
             "ratio": round(max(LIMITER_RATIO_MIN, min(LIMITER_RATIO_MAX,
-                                                       _num(v.get("ratio"), LIMITER_RATIO_DEFAULT))), 2)}
+                                                       _num(v.get("ratio"), LIMITER_RATIO_DEFAULT))), 2),
+            "exclude": _norm_exclude(v.get("exclude"))}
+
+
+def _norm_exclude(v) -> list:
+    """What a limit leaves alone: cell / hub ids (something in Conduit) or "app:<name>"."""
+    out = []
+    for k in v if isinstance(v, list) else []:
+        if isinstance(k, str) and k and k not in out:
+            out.append(k)
+    return out[:64]
+
+
+def app_exclude_key(node) -> str:
+    return "app:" + strip_counter_suffix(node.display_label)
+
+
+def exclude_key_label(state: dict, key: str) -> str:
+    return key[4:] if key.startswith("app:") else cell_label(state, key)
+
+
+def limiter_excluded(state: dict, target: str, key: str) -> bool:
+    return key in limiter_settings(state, target)["exclude"]
+
+
+def set_limiter_excluded(state: dict, target: str, key: str, excluded: bool) -> None:
+    holder = _limiter_holder(state, target)
+    if holder is None or not limiter_supported(target):
+        return
+    lim = norm_limiter(holder.get("limiter"))
+    ex = [k for k in lim["exclude"] if k != key] + ([key] if excluded else [])
+    lim["exclude"] = _norm_exclude(ex)
+    holder["limiter"] = lim
+
+
+def limiter_excluded_nodes(state: dict, target: str, snap: "Snapshot") -> set:
+    """Node ids of what a target's limit leaves alone."""
+    keys = limiter_settings(state, target)["exclude"] if limiter_on(state, target) else []
+    ids = set()
+    for k in keys:
+        if k.startswith("app:"):
+            name = k[4:]
+            ids |= {n.id for n in snap.nodes.values()
+                    if not n.is_ours and strip_counter_suffix(n.display_label) == name}
+        elif is_hub(k) or cell_by_id(state, k) is not None:
+            ids |= {n.id for n in cell_nodes(state, k, "out", snap)}
+    return ids
+
+
+def limiter_feeds(state: dict, target: str, plan: "Plan") -> list:
+    """[(key, label, excluded)] -- what goes into a target's limit (or would, but is excluded):
+    the things you can leave out of it.  Excluded ones that aren't playing are listed too."""
+    ex = limiter_settings(state, target)["exclude"]
+    out, seen = [], set()
+    for key, label in plan.limit_feeds.get(target, []):
+        if key not in seen:
+            seen.add(key)
+            out.append((key, label, key in ex))
+    for key in ex:
+        if key not in seen:
+            out.append((key, exclude_key_label(state, key), True))
+    return out
 
 
 def _limiter_holder(state: dict, target: str):
@@ -1523,9 +1584,11 @@ class Plan:
         self.redirects = {}           # app stream id -> (retarget to, was playing to, the limiter in name
                                       #   it's for, put it back when that limiter goes)
         self.active_limiters = set()  # names of the limiter inputs this plan uses
+        self.limit_feeds = {}         # limit target -> [(exclude key, label)] of what feeds it
+        self.unredirects = set()      # app stream ids to send back (excluded from a limit)
 
 
-def _capture_into_limiter(plan, snap, device, lin, lout):
+def _capture_into_limiter(plan, snap, device, lin, lout, target=None, excluded=frozenset()):
     """A limit on an output device covers everything going into it -- with every sound taking
     exactly ONE way there.  (Two ways with different delays -- the limiter looks 5 ms ahead --
     comb-filter: a hollow, "airy" sound, like an uneven EQ.)  Runs after the configured links.
@@ -1538,11 +1601,40 @@ def _capture_into_limiter(plan, snap, device, lin, lout):
         link is a second copy -- removed, and WirePlumber pointed where the app already goes, so
         it stops re-making it
       - any other app straight into the device: moved onto the limiter's input (same channel),
-        and WirePlumber pointed at the limiter"""
+        and WirePlumber pointed at the limiter
+      - anything `excluded` (the limit's exclude list) keeps -- or gets back -- its own way
+        straight into the device"""
     pt = snap.port_owner
     chan = {pid: ch for pid, ch in device.input_ports}
     into = {ch: pid for pid, ch in lin.input_ports}
     plan.active_limiters.add(lin.name)
+    feeds = plan.limit_feeds.setdefault(target, []) if target is not None else []
+    if excluded:
+        dev_port = {ch: pid for pid, ch in device.input_ports}
+        dev_first = next(iter(dev_port.values()), None)
+        lin_chan = {pid: ch for pid, ch in lin.input_ports}
+        for o, i in snap.links:
+            src = pt.get(o)
+            if src not in excluded:
+                continue
+            if i in chan:                            # already straight in: keep it
+                plan.desired.add((o, i))
+            elif i in lin_chan and dev_first is not None:   # was moved onto the limiter: back out
+                ch = lin_chan[i]
+                plan.desired.add((o, dev_port.get(ch) or dev_port.get("MONO") or dev_first))
+                plan.managed_pairs.add((src, lin.id))
+                plan.unredirects.add(src)
+            else:
+                continue
+            n = snap.nodes.get(src)
+            if n is not None and not n.is_ours:
+                feeds.append((app_exclude_key(n), strip_counter_suffix(n.display_label)))
+    lin_ports = {pid for pid, _ch in lin.input_ports}
+    for o, i in snap.links:                      # apps already playing into the limiter
+        src = pt.get(o)
+        n = snap.nodes.get(src)
+        if i in lin_ports and n is not None and not n.is_ours and src not in excluded:
+            feeds.append((app_exclude_key(n), strip_counter_suffix(n.display_label)))
     if not into:
         return
     first = next(iter(into.values()))
@@ -1593,7 +1685,7 @@ def _capture_into_limiter(plan, snap, device, lin, lout):
             continue
         src = pt.get(o)
         n = snap.nodes.get(src)
-        if n is None or src in (lout.id, lin.id) or src in plan.blocked_nodes:
+        if n is None or src in (lout.id, lin.id) or src in plan.blocked_nodes or src in excluded:
             continue
         if n.is_ours:
             if not n.name.startswith(GUI_PREFIXES):
@@ -1601,6 +1693,8 @@ def _capture_into_limiter(plan, snap, device, lin, lout):
             continue
         plan.managed_pairs.add((src, device.id))
         stream = n.media_class.startswith("Stream/Output")
+        if src not in routed:
+            feeds.append((app_exclude_key(n), strip_counter_suffix(n.display_label)))
         if src in routed:
             target = conduit_target(src)
             if stream and target:
@@ -1674,7 +1768,14 @@ def compute_plan(state: dict, snap: Snapshot) -> Plan:
                 continue
             for n in cell_nodes(state, l["dst"], "in", snap):
                 if n.media_class.startswith("Audio/Sink") and not n.is_ours and n.id not in plan.blocked_nodes:
-                    captures.append((n, lin, lout))
+                    captures.append((n, lin, lout, "speaker"))
+
+    excl_memo = {}
+
+    def excluded_for(target):
+        if target not in excl_memo:
+            excl_memo[target] = frozenset(limiter_excluded_nodes(state, target, snap))
+        return excl_memo[target]
 
     # -- per app / device limiters: spliced between the cell and its links
     cell_limits = {}                 # cell id -> (side, limiter in, limiter out, the cell's nodes)
@@ -1690,7 +1791,7 @@ def compute_plan(state: dict, snap: Snapshot) -> Plan:
                 add_internal(n, lin)            # what it plays -> the limiter -> its links
             else:
                 add_internal(lout, n)           # its links -> the limiter -> the output
-                captures.append((n, lin, lout))
+                captures.append((n, lin, lout, c["id"]))
 
     # -- configured links
     for l in state["links"]:
@@ -1703,8 +1804,14 @@ def compute_plan(state: dict, snap: Snapshot) -> Plan:
             srcs = [lim[2]]
         lim = cell_limits.get(l["dst"])
         if lim is not None and lim[0] == "in":
-            bypass += [(s, d) for s in srcs for d in dsts]
-            dsts = [lim[1]]
+            plan.limit_feeds.setdefault(l["dst"], []).append((l["src"], cell_label(state, l["src"])))
+            ex = excluded_for(l["dst"])
+            if limiter_excluded(state, l["dst"], l["src"]) or (srcs and all(s.id in ex for s in srcs)):
+                for s in srcs:                  # left out of the limit: straight in, as before
+                    plan.managed_pairs.add((s.id, lim[1].id))
+            else:
+                bypass += [(s, d) for s in srcs for d in dsts]
+                dsts = [lim[1]]
         for s, d in bypass:
             if s.id != d.id:
                 plan.managed_pairs.add((s.id, d.id))
@@ -1755,8 +1862,8 @@ def compute_plan(state: dict, snap: Snapshot) -> Plan:
         plan.link_paths[l["id"]] = path
         plan.desired.update(path)
 
-    for device, lin, lout in captures:
-        _capture_into_limiter(plan, snap, device, lin, lout)
+    for device, lin, lout, target in captures:
+        _capture_into_limiter(plan, snap, device, lin, lout, target, excluded_for(target))
 
     plan.desired -= plan.forbidden
     if plan.blocked_nodes:

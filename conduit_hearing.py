@@ -57,6 +57,8 @@ DEFAULT_CALIBRATION = 100.0        # dB SPL of a full-scale sine at 100% volume
 DEFAULT_LIMIT = 80.0               # "Loud" above this (iOS / WHO)
 WEEK_ALLOWANCE_S = 40 * 3600       # at 80 dB(A)
 SILENT_MS = 1e-10                  # digital silence (paused / nothing playing)
+QUIET_DB = 25.0                    # below this (estimated) nothing is really audible
+SILENT_HOLD_S = 1.5                # nothing audible this long: the meter says "--"
 DISPLAY_TAU_S = 0.25               # the live number: responsive, not jumpy
 HTTP_PORT = int(os.environ.get("CONDUIT_HEARING_PORT", "47823"))   # 127.0.0.1 only: the widget polls it
 KEEP_HOURS = 8 * 24
@@ -549,6 +551,7 @@ class Service:
         self.display = {}                 # sink id -> smoothed power (display)
         self.levels = {}                  # sink id -> last tick's level
         self.last_audio = {}              # sink id -> time audio last arrived
+        self.last_heard = {}              # sink id -> time something audible last arrived
         self.sel = selectors.DefaultSelector()
         self.last_discover = -1e9
         self.last_status = -1e9
@@ -605,6 +608,7 @@ class Service:
 
     # -- one tick
     def tick(self, now_mono, now_wall):
+        self.silent(None, now_mono)                # (makes sure last_heard exists)
         loud_sid, loud = None, None
         heard = []                                 # (level, seconds) per device with audio
         for sid, tap in self.taps.items():
@@ -622,6 +626,8 @@ class Service:
             power = 0.0
             for ms in blocks:
                 best = ear_level(o, ms, vols, cal)
+                if best is not None and best >= QUIET_DB:
+                    self.last_heard[sid] = now_mono
                 secs += BLOCK / RATE
                 if best is not None:
                     power += 10 ** (best / 10.0) * (BLOCK / RATE)
@@ -634,6 +640,9 @@ class Service:
                 self.display[sid] = self.display.get(sid, p) + (p - self.display.get(sid, p)) * k
             elif now_mono - self.last_audio.get(sid, -1e9) > 1.0:
                 self.display.pop(sid, None)
+            if self.silent(sid, now_mono):           # paused, or a stream playing silence
+                self.display.pop(sid, None)
+                self.live_display.pop(sid, None)
             d = self.display.get(sid)
             if self.watched(now_mono) and sid in self.live_display:
                 d = self.live_display[sid]        # the same number the 60 fps meter shows
@@ -644,6 +653,15 @@ class Service:
             lvl, secs = max(heard)
             self.history.add(now_wall, lvl, secs)
         return loud_sid, loud
+
+    def silent(self, sid, now_mono):
+        """Nothing audible on this device for SILENT_HOLD_S: show "--", not a level sinking
+        towards nothing (a paused player or a game keeps its stream open, playing silence)."""
+        if not hasattr(self, "last_heard"):
+            self.last_heard = {}
+        if not hasattr(self, "live_display"):
+            self.live_display = {}
+        return now_mono - self.last_heard.get(sid, -1e9) > SILENT_HOLD_S
 
     # -- the 60 fps meter
     def watch(self):
@@ -656,6 +674,7 @@ class Service:
 
     def live_tick(self, now_mono, now_wall):
         """Fold the newest chunks into each device's meter and publish just the level."""
+        self.silent(None, now_mono)
         loud_sid, loud, levels = None, None, {}
         for sid, tap in self.taps.items():
             o = self.outputs.get(sid)
@@ -669,10 +688,14 @@ class Service:
                 d = self.live_display.get(sid, self.display.get(sid))
                 for ms, secs in fresh:
                     best = None if o["muted"] else ear_level(o, ms, vols, cal)
+                    if best is not None and best >= QUIET_DB:
+                        self.last_heard[sid] = now_mono
                     p = 10 ** (best / 10.0) if best is not None else 0.0
                     d = p if d is None else d + (p - d) * (1.0 - math.exp(-secs / DISPLAY_TAU_S))
                 self.live_display[sid] = d
             elif now_mono - self.live_last.get(sid, -1e9) > 1.0:
+                self.live_display.pop(sid, None)
+            if self.silent(sid, now_mono):
                 self.live_display.pop(sid, None)
             d = self.live_display.get(sid)
             lvl = 10.0 * math.log10(d) if d and d > 0 else None

@@ -7,13 +7,16 @@ conduit_limitview.py -- the Loudness Limit panel: set the level by dragging, not
               running limiter live, no restart), so you can set it by ear
   Works for anything with a limit: a box, an app or a device.  What you hear is set in
   estimated dB SPL (60-110); the mic side in dBFS peak level (-40-0), since it's what others hear.
+  Don't limit  a checkbox for each thing feeding the limit (an app, the Virtual Speaker, ...):
+              ticked ones skip it and play straight in (e.g. a game's voice chat on limited
+              speakers).  Shown when the limit has something it could leave out.
   Opened from the Limit button in a box's header or a List row (scroll on it nudges 1 dB) and
   from right-click > Loudness Limit > Adjust….
 """
 from __future__ import annotations
 
 from PySide6.QtCore import QPoint, Qt, QTimer
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QSlider
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QSlider, QVBoxLayout, QWidget
 
 import qt_ui_kit as kit
 
@@ -110,11 +113,27 @@ class LimitPanel(kit.ThemedDialog):
         self.note = dlg.dim_label("")
         self.lay.addWidget(self.note)
 
+        # what this limit leaves alone
+        self.ex_box = QWidget()
+        ev = QVBoxLayout(self.ex_box)
+        ev.setContentsMargins(0, 6, 0, 0)
+        ev.setSpacing(2)
+        ev.addWidget(QLabel("Don't limit"))
+        self.ex_hint = dlg.dim_label("Ticked ones skip this limit and play straight in, as loud as they are.")
+        ev.addWidget(self.ex_hint)
+        self.ex_rows = QVBoxLayout()
+        self.ex_rows.setSpacing(2)
+        ev.addLayout(self.ex_rows)
+        self.ex_checks = {}                        # key -> checkbox
+        self._ex_key = None
+        self.lay.addWidget(self.ex_box)
+
         self._commit = QTimer(self)
         self._commit.setSingleShot(True)
         self._commit.setInterval(120)          # while dragging: a few pushes a second
         self._commit.timeout.connect(self.c.commit)
         self.c.state_changed.connect(self._load)
+        self.c.live_changed.connect(self._load_excludes)
         self._load()
         self.setMinimumWidth(460)
         self.resize(460, self.layout().heightForWidth(460) if self.layout().hasHeightForWidth()
@@ -136,6 +155,37 @@ class LimitPanel(kit.ThemedDialog):
         self.ratio.setValue(int(round(lim["ratio"] * 10)))
         self._loading = False
         self._show()
+        self._load_excludes()
+
+    # -- Don't limit
+    def _load_excludes(self, *_):
+        feeds = core.limiter_feeds(self.c.state, self.box, self.c.plan)
+        key = [(k, l) for k, l, _x in feeds]
+        if key != self._ex_key:                    # rebuilt only when the list itself changes
+            self._ex_key = key
+            while self.ex_rows.count():
+                w = self.ex_rows.takeAt(0).widget()
+                if w is not None:
+                    w.deleteLater()
+            self.ex_checks = {}
+            for k, label, _x in feeds:
+                cb = kit.CustomCheckBox(label)
+                cb.setToolTip(("An app" if k.startswith("app:") else "Part of Conduit")
+                              + f" playing into this limit -- tick to leave it out")
+                cb.toggled.connect(lambda on, kk=k: self._exclude(kk, on))
+                self.ex_rows.addWidget(cb)
+                self.ex_checks[k] = cb
+        self._loading = True
+        for k, _label, x in feeds:
+            self.ex_checks[k].setChecked(x)
+        self._loading = False
+        self.ex_box.setVisible(bool(feeds))
+
+    def _exclude(self, key, on):
+        if self._loading:
+            return
+        core.set_limiter_excluded(self.c.state, self.box, key, on)
+        self._commit.start()
 
     def _show(self):
         v = self.slider.value()
@@ -159,7 +209,8 @@ class LimitPanel(kit.ThemedDialog):
                               + " Estimated from each output's volume and calibration.")
         else:
             self.note.setText(
-                ("Nothing plays above this level" if on else "Off -- drag the level to turn it on")
+                (("Nothing else plays above this level" if core.limiter_settings(self.c.state, self.box)["exclude"]
+                  else "Nothing plays above this level") if on else "Off -- drag the level to turn it on")
                 + (" (above 80 dB is loud for long listening)." if v > 80 else ".")
                 + " Estimated from each output's volume and calibration.")
 
@@ -209,6 +260,7 @@ class LimitPanel(kit.ThemedDialog):
     def closeEvent(self, e):
         try:
             self.c.state_changed.disconnect(self._load)
+            self.c.live_changed.disconnect(self._load_excludes)
         except (RuntimeError, TypeError):
             pass
         if self._commit.isActive():

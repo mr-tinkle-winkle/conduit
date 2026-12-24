@@ -1027,6 +1027,39 @@ def test_cell_limiters():
               "an app Conduit routes reaches the output by ONE way only (no delayed second copy)")
         check(pw.metadata.get((ids["spotify"], "target.object")) == core.limiter_names(sp["id"])[0],
               "...WirePlumber is pointed where Conduit sends it (here: Spotify's own limiter), so it stops re-making the duplicate")
+        # leaving something out of an output's limit
+        feeds = core.limiter_feeds(core.load_state(), ry["id"], core.compute_plan(core.load_state(), core.Snapshot(pw.dump())))
+        keys = [k for k, _l, _x in feeds]
+        check(core.HUB_SPEAKER in keys and "app:mpv" in keys and not any(x for _k, _l, x in feeds),
+              f"what feeds the Ryzen limit is listed to exclude: {[l for _k, l, _x in feeds]}")
+        st = core.load_state(); core.set_limiter_excluded(st, ry["id"], "app:mpv", True); core.save_state(st)
+        for _ in range(4):
+            cycles(pw, 1, rt)
+            pw.wireplumber()
+        check(links_between(pw, mpv, ids["ryzen_sink"]) and not links_between(pw, mpv, rin)
+              and routes(pw, mpv, ids["ryzen_sink"]) == 1, "an excluded app plays straight into the output, by one route")
+        check(pw.metadata.get((mpv, "target.object")) == "alsa_output.ryzen",
+              "...and WirePlumber is pointed back at the output, so it stays there")
+        check(links_between(pw, ids["vspk"], rin) and not links_between(pw, ids["vspk"], ids["ryzen_sink"]),
+              "...while everything else still goes through the limit")
+        feeds = core.limiter_feeds(core.load_state(), ry["id"], core.compute_plan(core.load_state(), core.Snapshot(pw.dump())))
+        check(("app:mpv", "mpv", True) in feeds, "listed as excluded")
+        st = core.load_state(); core.set_limiter_excluded(st, ry["id"], core.HUB_SPEAKER, True); core.save_state(st)
+        cycles(pw, 4, rt)
+        check(links_between(pw, ids["vspk"], ids["ryzen_sink"]) and not links_between(pw, ids["vspk"], rin)
+              and routes(pw, ids["vspk"], ids["ryzen_sink"]) == 1, "excluding the Virtual Speaker: straight in too")
+        check(core.limiter_settings(core.load_state(), ry["id"])["exclude"] == ["app:mpv", core.HUB_SPEAKER],
+              "the exclude list is saved with the limit")
+        st = core.load_state()
+        core.set_limiter_excluded(st, ry["id"], "app:mpv", False)
+        core.set_limiter_excluded(st, ry["id"], core.HUB_SPEAKER, False)
+        core.save_state(st)
+        for _ in range(4):
+            cycles(pw, 1, rt)
+            pw.wireplumber()
+        check(links_between(pw, mpv, rin) and not links_between(pw, mpv, ids["ryzen_sink"])
+              and links_between(pw, ids["vspk"], rin) and not links_between(pw, ids["vspk"], ids["ryzen_sink"]),
+              "included again: both go back through the limit")
         # speakers that something also records from (Afterglow, a listen link) still limit what plays
         st = core.load_state()
         rec = core.new_cell(st, "Chromium input", "speaker")

@@ -7,7 +7,7 @@
         "Id": "org.conduit.hearing",
         "License": "GPL-3.0-or-later",
         "Name": "Headphone Level",
-        "Version": "2.14.0",
+        "Version": "2.15.0",
         "Website": "https://github.com/mr-tinkle-winkle/conduit"
     },
     "KPackageStructure": "Plasma/Applet",

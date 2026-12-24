@@ -152,6 +152,23 @@ def test_service():
     want = 10 ** (st["week"]["avg"] / 10) * secs / (10 ** 8 * 144000) * 100
     check(abs(st["week"]["dose"] - want) < 0.05, f"dose {st['week']['dose']}% of the week")
     check(len(st["days"]) == 7 and st["days"][-1]["seconds"] > 0, "7 days for the chart, today last")
+    t = 110.0
+    svc.taps[40].blocks = [ms * 0] * 4                      # a paused player: its stream plays silence
+    _sid, lvl = svc.tick(t, now)
+    check(lvl is not None, "just gone quiet: the level falls for a moment")
+    for k in range(1, 5):
+        svc.taps[40].blocks = [ms * 0] * 4
+        _sid, lvl = svc.tick(t + k * 0.5, now)
+    check(lvl is None and svc.status(_sid, lvl, now)["status"] == "idle",
+          "silent for 1.5 s: the meter says -- (not a level sinking to nothing)")
+    quiet = svc.analyzer.mean_square(sine(1000, 0.0005))     # ~28 dB lower than 88: about 28 dB
+    for k in range(5):
+        svc.taps[40].blocks = [quiet * 1e-2] * 4             # ~8 dB: technically sound, not audible
+        _sid, lvl = svc.tick(t + 3 + k * 0.5, now)
+    check(lvl is None, "barely-there noise (below 25 dB) counts as silence too")
+    svc.taps[40].blocks = [ms] * 4
+    _sid, lvl = svc.tick(t + 6, now)
+    check(lvl is not None and lvl > 85, f"sound again: straight back to its level ({lvl:.1f} dB, no slow climb from zero)")
     svc.outputs[40]["muted"] = True
     svc.taps[40].blocks = [ms] * 4
     svc.tick(200.0, now)
@@ -159,7 +176,7 @@ def test_service():
     check(lvl is None and svc.status(sid, lvl, now)["status"] == "idle", "muted: nothing reaches your ears")
     svc.history.save()
     again = h.History()
-    check(again.summary(now)["today"]["seconds"] == st["today"]["seconds"], "history saved and read back")
+    check(again.summary(now)["today"]["seconds"] == svc.history.summary(now)["today"]["seconds"], "history saved and read back")
 
 
 def test_server():

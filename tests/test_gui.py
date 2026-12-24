@@ -342,6 +342,32 @@ lp.on.setChecked(False); QTest.qWait(250)
 check({k: core.load_state()["speaker"]["limiter"][k] for k in ("enabled", "db")} == {"enabled": False, "db": 82.0}, "off keeps the level")
 lp.grab().save(str(d / "limit_panel.png"))
 lp.close()
+# Don't limit: leaving something out of a device's limit
+core.set_limiter(w.c.state, ryzen["id"], True, 85); w.c.commit(); QTest.qWait(50)
+w.c.plan.limit_feeds[ryzen["id"]] = [(core.HUB_SPEAKER, "Virtual Speaker"), ("app:mpv", "mpv")]
+lr = conduit_limitview.open_limit(w, w.c, ryzen["id"]); QTest.qWait(100)
+check(lr.ex_box.isVisible() and sorted(lr.ex_checks) == sorted([core.HUB_SPEAKER, "app:mpv"])
+      and not any(cb.isChecked() for cb in lr.ex_checks.values()), "the panel lists what feeds the limit, none left out")
+lr.ex_checks["app:mpv"].setChecked(True); QTest.qWait(250)
+check(core.load_state()["cells"][[x["id"] for x in core.load_state()["cells"]].index(ryzen["id"])]["limiter"]["exclude"] == ["app:mpv"],
+      "ticking one leaves it out (saved)")
+w.c.plan.limit_feeds[ryzen["id"]] = [(core.HUB_SPEAKER, "Virtual Speaker")]
+w.c.live_changed.emit(); QTest.qWait(50)
+check("app:mpv" in lr.ex_checks and lr.ex_checks["app:mpv"].isChecked(),
+      "an excluded app that stopped playing is still listed (so you can take it back)")
+lr.grab().save(str(d / "limit_panel_exclude.png"))
+lr.close()
+from PySide6.QtWidgets import QMenu
+import conduit_dialogs as dlg
+_m = QMenu(); _sub = dlg.add_limiter_menu(_m, w, w.c, ryzen["id"])
+_dl = next(a_ for a_ in _sub.actions() if a_.text() == "Don't Limit").menu()
+_acts = {a_.text(): a_ for a_ in _dl.actions()}
+check(_acts["mpv"].isChecked() and not _acts["Virtual Speaker"].isChecked(), "right-click > Loudness Limit > Don't Limit too")
+_acts["Virtual Speaker"].trigger(); QTest.qWait(50)
+check(core.limiter_excluded(w.c.state, ryzen["id"], core.HUB_SPEAKER), "...and ticking there works")
+core.set_limiter_excluded(w.c.state, ryzen["id"], core.HUB_SPEAKER, False)
+core.set_limiter_excluded(w.c.state, ryzen["id"], "app:mpv", False)
+core.set_limiter(w.c.state, ryzen["id"], False); w.c.commit(); QTest.qWait(50)
 
 # ---- Headphone Level in Conduit's tray
 print("-- tray: headphone level")

@@ -1025,10 +1025,10 @@ class StreamMoves:
             if node is None or (m.get("name") and node.name != m["name"]):
                 del self.moved[sid]                 # the app's gone (ids aren't reused for it)
                 changed = True
-            elif m.get("via", m["to"]) not in plan.active_limiters:
+            elif m.get("via", m["to"]) not in plan.active_limiters or sid in plan.unredirects:
                 if m.get("restore", True):          # back where it was; a duplicate stays fixed
                     run(["pw-metadata", str(sid), "target.object", m["from"]])
-                    log(f"limiter off: {node.display_label!r} back to {m['from']}")
+                    log(f"limiter off / excluded: {node.display_label!r} back to {m['from']}")
                 del self.moved[sid]
                 changed = True
         if changed:

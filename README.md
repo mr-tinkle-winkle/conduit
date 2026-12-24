@@ -607,7 +607,8 @@ when its *Headphones* port is in use, or anything you mark -- and A-weights the 
 dB(A) meter, per ear. **The dB values are estimates**: iOS knows exactly how loud AirPods get;
 Linux only knows the digital level and the volume, so each device has a **calibration** -- how
 loud it plays a full-scale tone at 100% volume (100 dB by default; most headphones are
-95-110 dB, see the "max SPL" or sensitivity spec). With nothing playing it does no work.
+95-110 dB, see the "max SPL" or sensitivity spec). With nothing playing it does no work, and
+after 1.5 s with nothing audible (a paused player keeps playing silence) the meter shows "--".
 History is kept per hour for 8 days in `~/.local/state/conduit/hearing-history.json`. The
 widget reads the live state ten times a second from the service at `127.0.0.1:47823/status`
 (local only; `CONDUIT_HEARING_PORT` changes it), falling back to the status file. While a meter
@@ -635,6 +636,14 @@ output (your headphones) what goes into it. What you hear is set in estimated dB
 follows the volume of whichever outputs the audio actually reaches, through the Virtual
 Speaker and anything else); on the **mic side** it's a plain digital peak level in dBFS
 (-1 to -20 presets), so shouting or a loud bang can't blow out the people you're talking to.
+
+**Don't limit.** A limit on an output (or Reduce Loud Audio) can leave things out: the panel's
+*Don't limit* list (and right-click > *Loudness Limit* > *Don't Limit*) has a checkbox for
+everything feeding it -- apps playing straight into it, the Virtual Speaker or anything else
+linked to it. Ticked ones skip the limiter and play straight in, at full volume (WirePlumber
+is pointed back at the output so it stays that way); untick to put them back through. Apps
+inside the Virtual Speaker are mixed together there, so to leave out just one, link it to the
+output directly and exclude it.
 
 **Hard or elastic.** *Hard limit*: nothing goes above the level. *Elastic*: quieter audio is
 untouched, and above the level sounds are squeezed instead of cut off -- every extra dB comes

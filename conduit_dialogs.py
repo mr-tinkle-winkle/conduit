@@ -266,6 +266,16 @@ def add_limiter_menu(menu, parent, controller, target):
             a.setCheckable(True)
             a.setChecked(abs(lim["ratio"] - r) < 1e-6)
             a.triggered.connect(lambda _=False, x=r: commit(ratio=x))
+    feeds = core.limiter_feeds(st, target, controller.plan) if lim["enabled"] else []
+    if feeds:
+        ex = sub.addMenu("Don't Limit")
+        ex.setToolTip("Ticked ones skip this limit and play straight in")
+        for key, label, x in feeds:
+            a = ex.addAction(label)
+            a.setCheckable(True)
+            a.setChecked(x)
+            a.triggered.connect(lambda on, k=key: (core.set_limiter_excluded(controller.state, target, k, bool(on)),
+                                                    QTimer.singleShot(0, controller.commit)))
     sub.addSeparator()
     sub.addAction("Adjust…", lambda: QTimer.singleShot(0, lambda: _open_limit(parent, controller, target)))
     return sub
