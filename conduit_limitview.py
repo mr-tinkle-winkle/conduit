@@ -120,7 +120,7 @@ class LimitPanel(kit.ThemedDialog):
         ev.setSpacing(2)
         ev.addWidget(QLabel("Don't limit"))
         self.ex_hint = dlg.dim_label("Ticked ones skip this limit and play straight in, as loud as they are. Something "
-                                    "inside a conduit skips that conduit too (its EQ and volume).")
+                                    "inside a conduit is taken out of its mix but keeps its EQ and volume.")
         ev.addWidget(self.ex_hint)
         self.ex_rows = QVBoxLayout()
         self.ex_rows.setSpacing(2)

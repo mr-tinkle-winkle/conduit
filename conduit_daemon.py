@@ -855,6 +855,13 @@ def sync_helpers(state, helpers):
     for c in state["cells"]:                  # per app / device limiters
         if core.limiter_on(state, c["id"]):
             _ensure_limiter(state, helpers, wanted, c["id"], c["label"])
+    for key, box in core.eq_copies(state).items():  # EQs for what skips a conduit (Don't Limit)
+        eq = core.eq_config(state, box)
+        hkey = f"eqx:{key}"
+        wanted.add(hkey)
+        desc = f"{core.box_label(state, box)} EQ (not limited)"
+        helpers.ensure(hkey, conduit_eq.structure(eq),
+                       lambda key=key, desc=desc, eq=eq: conduit_eq.config_text(key, desc, eq, _PREREQ_MODULES))
     helpers.keep_only(wanted)
 
 
@@ -889,6 +896,15 @@ class EqControl:
 
     def sync(self, state, snap, helpers, now=None):
         now = time.monotonic() if now is None else now
+        for key, box in core.eq_copies(state).items():   # copies follow their conduit's EQ live
+            ein = snap.by_name.get(conduit_eq.node_names(key)[0])
+            want = conduit_eq.controls(core.eq_config(state, box))
+            if ein is None:
+                self.sent.pop(key, None)
+                continue
+            if self.sent.get(key) != want:
+                run(["pw-cli", "set-param", str(ein.id), "Props", conduit_eq.set_param_arg(want)])
+                self.sent[key] = want
         for box in core.all_boxes(state):
             if not core.eq_enabled(state, box):
                 self._forget(box)

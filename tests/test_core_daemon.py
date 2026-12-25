@@ -895,7 +895,7 @@ def routes(pw, src, dst):
     for o, i in snap.links:
         nxt.setdefault(pt[o], set()).add(pt[i])
     for n in snap.nodes.values():
-        if n.name.startswith(core.LIMITER_NODE_PREFIX) and n.name.endswith("_in"):
+        if n.name.startswith((core.LIMITER_NODE_PREFIX, core.EQ_NODE_PREFIX)) and n.name.endswith("_in"):
             out = snap.by_name.get(n.name[:-3] + "_out")
             if out is not None:
                 nxt.setdefault(n.id, set()).add(out.id)
@@ -1139,6 +1139,26 @@ def test_cell_limiters():
               "a second stream of the same app (a new track, a new sample rate) is left out of the limit too")
         pw.remove_node(kp2) if hasattr(pw, "remove_node") else None
         check(links_between(pw, hpn, rin), "the conduit itself is still limited")
+        # ...but not out of the conduit's equaliser: it gets its own copy of it
+        st = core.load_state(); core.eq_config(st, f"custom.{hp['id']}")["enabled"] = True; core.save_state(st)
+        for _ in range(5):
+            cycles(pw, 1, rt)
+            pw.wireplumber()
+        copies = core.eq_copies(core.load_state())
+        cin, cout = (pw.node_by_name(n) for n in conduit_eq.node_names(next(iter(copies)))) if copies else (None, None)
+        check(len(copies) == 1 and cin is not None and routes(pw, kp, cin) == 1 and links_between(pw, cout, ids["ryzen_sink"]) is not None
+              and routes(pw, kp, ids["ryzen_sink"]) == 1 and routes(pw, kp, hpn) == 0 and not links_between(pw, kp, rin),
+              "Headphones EQ on: the excluded app goes app -> its copy of that EQ -> the output (still once, still unlimited)")
+        st = core.load_state(); eqc = core.eq_config(st, f"custom.{hp['id']}"); eqc["preamp"] = -4.0; core.save_state(st)
+        n0 = len([c for c in pw.calls if c[:2] == ["pw-cli", "set-param"] and c[2] == str(cin)]) if hasattr(pw, "calls") else None
+        cycles(pw, 2, rt)
+        check(rt.eq.sent.get(next(iter(copies)), {}).get("eq_pre:Gain") == -4.0, "...and follows that EQ's changes live")
+        st = core.load_state(); core.eq_config(st, f"custom.{hp['id']}")["enabled"] = False; core.save_state(st)
+        for _ in range(4):
+            cycles(pw, 1, rt)
+            pw.wireplumber()
+        check(not core.eq_copies(core.load_state()) and pw.node_by_name(conduit_eq.node_names(next(iter(copies)))[0]) is None
+              and routes(pw, kp, ids["ryzen_sink"]) == 1, "EQ off: the copy goes too")
         plan = core.compute_plan(core.load_state(), core.Snapshot(pw.dump()))
         check(plan.link_paths.get(kop_link), "the app's link into the conduit still shows as live")
         st = core.load_state(); hpc = core.conduit_by_id(st, hp["id"]); hpc["muted"] = True; core.save_state(st)

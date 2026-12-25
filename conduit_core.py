@@ -1666,11 +1666,30 @@ def routing_links(state: dict) -> list:
                 for e, v, via in found:
                     if e["dst"] == src:
                         continue
-                    extra.append({"id": f"{l1['id']}>{e['id']}", "src": src, "src_port": l1["src_port"],
+                    lid = f"{l1['id']}>{e['id']}"
+                    extra.append({"id": lid, "src": src, "src_port": l1["src_port"],
                                   "dst": e["dst"], "dst_port": e["dst_port"], "volume": round(v, 6),
                                   "blocked": False, "anti": False, "color": None,
-                                  "via": via, "reroute_of": l1["id"]})
+                                  "via": via, "reroute_of": l1["id"],
+                                  # each conduit's equaliser it skips: its own copy, in order
+                                  "eq_copies": [(eq_copy_key(box_of_hub(h), lid), box_of_hub(h))
+                                                for h in via if eq_enabled(state, box_of_hub(h))]})
     return [l for l in links if l["id"] not in drop] + extra
+
+
+def eq_copy_key(box: str, link_id: str) -> str:
+    return f"{box}__x{hashlib.md5(link_id.encode()).hexdigest()[:8]}"
+
+
+def eq_copies(state: dict) -> dict:
+    """{copy key: box} -- equaliser copies for what's taken out of a conduit's mix (excluded from
+    a limit): it skips the conduit, not its EQ."""
+    out = {}
+    for l in routing_links(state):
+        if link_active(state, l):
+            for key, box in l.get("eq_copies", ()):
+                out[key] = box
+    return out
 
 
 def gain_specs(state: dict) -> dict:
@@ -1919,6 +1938,18 @@ def compute_plan(state: dict, snap: Snapshot) -> Plan:
         srcs = [n for n in cell_nodes(state, l["src"], "out", snap) if n.id not in plan.blocked_nodes]
         dsts = [n for n in cell_nodes(state, l["dst"], "in", snap) if n.id not in plan.blocked_nodes]
         bypass = []                  # direct links a limiter replaced (WirePlumber may re-make them)
+        if l.get("eq_copies") and srcs and link_active(state, l):
+            chain = [tuple(snap.by_name.get(n) for n in conduit_eq.node_names(k)) for k, _b in l["eq_copies"]]
+            if any(a is None or b is None for a, b in chain):
+                plan.link_paths[l["id"]] = []      # its equalisers aren't up yet: next cycle
+                continue
+            for s in srcs:                         # app -> EQ copy -> EQ copy ... -> on its way
+                add_internal(s, chain[0][0])
+                for d in dsts:
+                    plan.managed_pairs.add((s.id, d.id))
+            for (_a, b), (c, _d) in zip(chain, chain[1:]):
+                add_internal(b, c)
+            srcs = [chain[-1][1]]
         lim = cell_limits.get(l["src"])
         if lim is not None and lim[0] == "out":
             bypass += [(s, d) for s in srcs for d in dsts]

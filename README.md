@@ -644,9 +644,10 @@ everything feeding it -- apps playing straight into it, the Virtual Speaker or a
 linked to it. Ticked ones skip the limiter and play straight in, at full volume (WirePlumber
 is pointed back at the output so it stays that way); untick to put them back through. It also lists what's *inside* the conduits linked to the
 output ("kopuz (in Headphones)", "Spotify (in Virtual Speaker)"): a conduit mixes everything
-in it, so one of those is taken out of the mix -- it skips the conduit (its EQ and volume, but
-the conduit's mute still silences it) and goes straight to wherever the conduit leads, with
-its link volumes multiplied. An app in several boxes is excluded everywhere at once, and so is every stream it opens (a player that
+in it, so one of those is taken out of the mix -- it skips the conduit's mix but not its sound:
+it gets its own copy of the conduit's EQ (following your edits live), the link and conduit
+volumes multiplied, and the conduit's mute still silences it -- then straight to wherever the
+conduit leads. An app in several boxes is excluded everywhere at once, and so is every stream it opens (a player that
 reopens its output per track). If an app reaches an output by two ways at once, the daemon log
 says so (`warning: ... by 2 ways`): two copies a few ms apart thin out the bass.
 
