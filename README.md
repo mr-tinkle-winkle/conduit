@@ -642,9 +642,11 @@ Speaker and anything else); on the **mic side** it's a plain digital peak level 
 *Don't limit* list (and right-click > *Loudness Limit* > *Don't Limit*) has a checkbox for
 everything feeding it -- apps playing straight into it, the Virtual Speaker or anything else
 linked to it. Ticked ones skip the limiter and play straight in, at full volume (WirePlumber
-is pointed back at the output so it stays that way); untick to put them back through. Apps
-inside the Virtual Speaker are mixed together there, so to leave out just one, link it to the
-output directly and exclude it.
+is pointed back at the output so it stays that way); untick to put them back through. It also lists what's *inside* the conduits linked to the
+output ("kopuz (in Headphones)", "Spotify (in Virtual Speaker)"): a conduit mixes everything
+in it, so one of those is taken out of the mix -- it skips the conduit (its EQ and volume, but
+the conduit's mute still silences it) and goes straight to wherever the conduit leads, with
+its link volumes multiplied. An app in several boxes is excluded everywhere at once.
 
 **Hard or elastic.** *Hard limit*: nothing goes above the level. *Elastic*: quieter audio is
 untouched, and above the level sounds are squeezed instead of cut off -- every extra dB comes

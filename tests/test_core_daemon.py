@@ -1060,6 +1060,44 @@ def test_cell_limiters():
         check(links_between(pw, mpv, rin) and not links_between(pw, mpv, ids["ryzen_sink"])
               and links_between(pw, ids["vspk"], rin) and not links_between(pw, ids["vspk"], ids["ryzen_sink"]),
               "included again: both go back through the limit")
+        # an app inside a conduit that's linked on to the limited output (the Headphones case)
+        st = core.load_state()
+        hp = core.add_conduit(st, "Headphones")
+        hub = core.hub_custom(hp["id"])
+        kop = core.new_cell(st, "kopuz", f"custom.{hp['id']}")
+        core.new_link(st, kop["id"], "*", hub, "*", volume=0.5)
+        core.new_link(st, hub, "*", ry["id"], "*")
+        core.save_state(st)
+        kp = pw.add_node("kopuz", "kopuz", "Stream/Output/Audio", app="kopuz", outs=("FL", "FR"))
+        cycles(pw, 5, rt)
+        hpn = pw.node_by_name(core.custom_node_name(hp["id"]))
+        check(hpn is not None and routes(pw, kp, hpn) == 1, "the app plays into the Headphones conduit")
+        feeds = core.limiter_feeds(core.load_state(), ry["id"], core.compute_plan(core.load_state(), core.Snapshot(pw.dump())))
+        check(kop["id"] in [k for k, _l, _x in feeds] and hub in [k for k, _l, _x in feeds],
+              f"Don't Limit lists the conduit and what's in it: {[l for _k, l, _x in feeds]}")
+        st = core.load_state(); core.set_limiter_excluded(st, ry["id"], kop["id"], True); core.save_state(st)
+        for _ in range(5):
+            cycles(pw, 1, rt)
+            pw.wireplumber()
+        g = pw.node_by_name(core.gain_node_name(kop_link := next(l["id"] for l in core.load_state()["links"] if l["src"] == kop["id"]) + ">" +
+                                                next(l["id"] for l in core.load_state()["links"] if l["src"] == hub)))
+        check(g is not None and links_between(pw, kp, g) and links_between(pw, g, ids["ryzen_sink"])
+              and routes(pw, kp, hpn) == 0, "excluded: it skips the conduit and plays straight into the output (its 0.5x kept)")
+        check(routes(pw, kp, ids["ryzen_sink"]) == 1 and not links_between(pw, kp, rin), "...by one route, around the limiter")
+        check(links_between(pw, hpn, rin), "the conduit itself is still limited")
+        plan = core.compute_plan(core.load_state(), core.Snapshot(pw.dump()))
+        check(plan.link_paths.get(kop_link), "the app's link into the conduit still shows as live")
+        st = core.load_state(); hpc = core.conduit_by_id(st, hp["id"]); hpc["muted"] = True; core.save_state(st)
+        cycles(pw, 3, rt)
+        check(not links_between(pw, kp, g) or not links_between(pw, g, ids["ryzen_sink"]),
+              "muting the conduit still silences it")
+        st = core.load_state(); core.conduit_by_id(st, hp["id"])["muted"] = False
+        core.set_limiter_excluded(st, ry["id"], kop["id"], False); core.save_state(st)
+        for _ in range(5):
+            cycles(pw, 1, rt)
+            pw.wireplumber()
+        check(routes(pw, kp, hpn) == 1 and not links_between(pw, kp, g) and routes(pw, kp, ids["ryzen_sink"]) == 1,
+              "included again: back through the conduit")
         # speakers that something also records from (Afterglow, a listen link) still limit what plays
         st = core.load_state()
         rec = core.new_cell(st, "Chromium input", "speaker")

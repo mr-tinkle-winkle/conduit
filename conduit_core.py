@@ -1542,6 +1542,9 @@ def link_active(state: dict, link: dict) -> bool:
     """Configured, unblocked, both ends exist in config and neither end is blocked / disabled."""
     if link.get("blocked"):
         return False
+    for h in link.get("via", ()):                # a reroute around conduits: they still gate it
+        if not hub_enabled(state, h) or hub_muted(state, h):
+            return False
     for end in (link["src"], link["dst"]):
         if is_hub(end):
             if not hub_enabled(state, end):
@@ -1557,11 +1560,80 @@ def link_active(state: dict, link: dict) -> bool:
     return True
 
 
+def hub_settings(state: dict, hub: str):
+    box = box_of_hub(hub)
+    return state.get(box) if box in ("speaker", "mic") else conduit_by_box(state, box)
+
+
+def hub_muted(state: dict, hub: str) -> bool:
+    return bool((hub_settings(state, hub) or {}).get("muted"))
+
+
+def _flows_through(hub: str) -> bool:
+    return hub.startswith("hub:") and not hub.endswith(".mic")
+
+
+def routing_links(state: dict) -> list:
+    """state["links"] as actually routed.  Something left out of an output's limit that reaches
+    it through conduits (an app in the Headphones conduit, linked on to limited speakers) can't
+    be pulled out of their mix, so it skips them: its link into the first conduit is replaced by
+    direct links to wherever those conduits lead, volumes multiplied, still gated by the
+    conduits' on / mute ("via")."""
+    links = state["links"]
+    excl = {}
+    for c in state["cells"]:
+        lim = c.get("limiter")
+        if isinstance(lim, dict) and lim.get("enabled"):
+            keys = excluded_ids(state, c["id"])
+            if keys:
+                excl[c["id"]] = keys
+    if not excl:
+        return links
+    outs = {}
+    for l in links:
+        if not l.get("blocked"):
+            outs.setdefault(l["src"], []).append(l)
+
+    def ends(hub, vol, via, seen):
+        """[(final link, volume so far, hubs passed)] -- where a conduit's audio ends up."""
+        out = []
+        for l in outs.get(hub, []):
+            v = vol * _valid_float(l.get("volume"))
+            if _flows_through(l["dst"]):
+                if l["dst"] not in seen:
+                    hv = _valid_float((hub_settings(state, l["dst"]) or {}).get("volume"))
+                    out += ends(l["dst"], v * hv, via + [l["dst"]], seen | {l["dst"]})
+            else:
+                out.append((l, v, via))
+        return out
+
+    drop, extra = set(), []
+    for dev, keys in excl.items():
+        for src in keys:
+            for l1 in outs.get(src, []):
+                hub = l1["dst"]
+                if l1["id"] in drop or not _flows_through(hub):
+                    continue
+                hv = _valid_float((hub_settings(state, hub) or {}).get("volume"))
+                found = ends(hub, _valid_float(l1.get("volume")) * hv, [hub], {hub, src})
+                if not any(e["dst"] == dev for e, _v, _via in found):
+                    continue
+                drop.add(l1["id"])
+                for e, v, via in found:
+                    if e["dst"] == src:
+                        continue
+                    extra.append({"id": f"{l1['id']}>{e['id']}", "src": src, "src_port": l1["src_port"],
+                                  "dst": e["dst"], "dst_port": e["dst_port"], "volume": round(v, 6),
+                                  "blocked": False, "anti": False, "color": None,
+                                  "via": via, "reroute_of": l1["id"]})
+    return [l for l in links if l["id"] not in drop] + extra
+
+
 def gain_specs(state: dict) -> dict:
     """{gain node name: (volume, stereo?)} for every active link that needs its own gain stage.
     Computed from config alone, so the daemon can create them before routing through them."""
     specs = {}
-    for l in state["links"]:
+    for l in routing_links(state):
         if not link_active(state, l):
             continue
         v = effective_volume(state, l)
@@ -1586,6 +1658,7 @@ class Plan:
         self.active_limiters = set()  # names of the limiter inputs this plan uses
         self.limit_feeds = {}         # limit target -> [(exclude key, label)] of what feeds it
         self.unredirects = set()      # app stream ids to send back (excluded from a limit)
+        self.routing = None           # the links as routed (see routing_links)
 
 
 def _capture_into_limiter(plan, snap, device, lin, lout, target=None, excluded=frozenset()):
@@ -1793,8 +1866,12 @@ def compute_plan(state: dict, snap: Snapshot) -> Plan:
                 add_internal(lout, n)           # its links -> the limiter -> the output
                 captures.append((n, lin, lout, c["id"]))
 
-    # -- configured links
-    for l in state["links"]:
+    # -- configured links (with what limits exclude rerouted around conduits)
+    plan.routing = routing_links(state)
+    for target in cell_limits:
+        if cell_limits[target][0] == "in":
+            plan.limit_feeds.setdefault(target, []).extend(upstream_of(state, target))
+    for l in plan.routing:
         srcs = [n for n in cell_nodes(state, l["src"], "out", snap) if n.id not in plan.blocked_nodes]
         dsts = [n for n in cell_nodes(state, l["dst"], "in", snap) if n.id not in plan.blocked_nodes]
         bypass = []                  # direct links a limiter replaced (WirePlumber may re-make them)
@@ -1806,7 +1883,7 @@ def compute_plan(state: dict, snap: Snapshot) -> Plan:
         if lim is not None and lim[0] == "in":
             plan.limit_feeds.setdefault(l["dst"], []).append((l["src"], cell_label(state, l["src"])))
             ex = excluded_for(l["dst"])
-            if limiter_excluded(state, l["dst"], l["src"]) or (srcs and all(s.id in ex for s in srcs)):
+            if l["src"] in excluded_ids(state, l["dst"]) or (srcs and all(s.id in ex for s in srcs)):
                 for s in srcs:                  # left out of the limit: straight in, as before
                     plan.managed_pairs.add((s.id, lim[1].id))
             else:
@@ -1871,8 +1948,46 @@ def compute_plan(state: dict, snap: Snapshot) -> Plan:
                         if snap.port_owner.get(o) not in plan.blocked_nodes
                         and snap.port_owner.get(i) not in plan.blocked_nodes}
     _refuse_loops(state, snap, plan)
+    for l in plan.routing:                         # the GUI shows a rerouted link as live
+        if l.get("reroute_of"):
+            plan.link_paths.setdefault(l["reroute_of"], [])
+            plan.link_paths[l["reroute_of"]] = plan.link_paths[l["reroute_of"]] + plan.link_paths.get(l["id"], [])
     _soundboard_links(state, snap, plan)
     return plan
+
+
+def excluded_ids(state: dict, dev: str) -> set:
+    """The cell / conduit ids a limit leaves out.  An app has a cell in each box it's in (the
+    Speaker box and the Headphones conduit, say): excluding one leaves them all out."""
+    keys = [k for k in limiter_settings(state, dev)["exclude"] if not k.startswith("app:")]
+    out = set(keys)
+    labels = {c["label"] for c in state["cells"] if c["id"] in out}
+    out |= {c["id"] for c in state["cells"] if c["label"] in labels}
+    return out
+
+
+def upstream_of(state: dict, dev: str) -> list:
+    """[(id, label)] -- what plays into an output through its links: directly, or into conduits
+    that lead to it (each conduit, and what's in it -- "kopuz (in Headphones)"): what its limit
+    could leave out.  An app in several boxes is listed once."""
+    out, seen, labels, todo = [], {dev}, set(), [dev]
+    while todo:
+        x = todo.pop(0)
+        for l in state["links"]:
+            src = l["src"]
+            if l["dst"] != x or l.get("blocked") or src in seen:
+                continue
+            seen.add(src)
+            if _flows_through(src):
+                todo.append(src)
+            label = cell_label(state, src)
+            if not is_hub(src):
+                c = cell_by_id(state, src)
+                if c is None or c["label"] in labels:
+                    continue
+                labels.add(c["label"])
+            out.append((src, label if x == dev else f"{label} (in {cell_label(state, x)})"))
+    return out
 
 
 def _soundboard_links(state: dict, snap: Snapshot, plan: Plan):
@@ -1987,7 +2102,7 @@ def _refuse_loops(state: dict, snap: Snapshot, plan: Plan):
                     todo.append(y)
         return False
 
-    order = [l["id"] for l in state["links"]]
+    order = [l["id"] for l in getattr(plan, "routing", None) or state["links"]]
     for lid in order:
         path = [p for p in plan.link_paths.get(lid) or [] if p in plan.desired]
         if not path:
