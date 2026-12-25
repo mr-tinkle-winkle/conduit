@@ -59,7 +59,7 @@ WEEK_ALLOWANCE_S = 40 * 3600       # at 80 dB(A)
 SILENT_MS = 1e-10                  # digital silence (paused / nothing playing)
 QUIET_DB = 25.0                    # below this (estimated) nothing is really audible
 SILENT_HOLD_S = 30.0               # nothing audible this long: the meter says "--"
-QUIET_POWER = 10 ** (QUIET_DB / 10.0)
+FLOOR_POWER = 1.0                  # 0 dB: a quiet moment falls this far, no lower (no negatives)
 DISPLAY_TAU_S = 0.25               # the live number: responsive, not jumpy
 HTTP_PORT = int(os.environ.get("CONDUIT_HEARING_PORT", "47823"))   # 127.0.0.1 only: the widget polls it
 KEEP_HOURS = 8 * 24
@@ -642,8 +642,8 @@ class Service:
             if o["muted"] or self.silent(sid, now_mono):   # muted, or nothing audible for 30 s
                 self.display.pop(sid, None)
                 self.live_display.pop(sid, None)
-            else:                                    # a quiet moment / pause: rests at the floor
-                self.display[sid] = max(self.display.get(sid) or QUIET_POWER, QUIET_POWER)
+            else:                                    # a quiet moment / pause: falls, down to 0 dB
+                self.display[sid] = max(self.display.get(sid) or FLOOR_POWER, FLOOR_POWER)
             d = self.display.get(sid)
             if self.watched(now_mono) and sid in self.live_display:
                 d = self.live_display[sid]        # the same number the 60 fps meter shows
@@ -656,8 +656,8 @@ class Service:
         return loud_sid, loud
 
     def silent(self, sid, now_mono):
-        """Nothing audible on this device for SILENT_HOLD_S: show "--".  Until then a quiet
-        moment or a pause rests at the floor (QUIET_DB) instead of flicking to "--"."""
+        """Nothing audible (QUIET_DB) on this device for SILENT_HOLD_S: show "--".  Until then a
+        quiet moment or a pause shows the level falling (to 0 dB at the lowest), not "--"."""
         if not hasattr(self, "last_heard"):
             self.last_heard = {}
         if not hasattr(self, "live_display"):
@@ -697,7 +697,7 @@ class Service:
             if o["muted"] or self.silent(sid, now_mono):
                 self.live_display.pop(sid, None)
             else:
-                self.live_display[sid] = max(self.live_display.get(sid) or QUIET_POWER, QUIET_POWER)
+                self.live_display[sid] = max(self.live_display.get(sid) or FLOOR_POWER, FLOOR_POWER)
             d = self.live_display.get(sid)
             lvl = 10.0 * math.log10(d) if d and d > 0 else None
             levels[o["name"]] = _r(lvl)

@@ -1011,8 +1011,10 @@ class StreamMoves:
         changed = False
         for sid, (to, frm, via, restore) in plan.redirects.items():
             m = self.moved.get(sid)
-            if m is not None and m.get("to") == to:
-                continue
+            now = getattr(snap, "targets", {}).get(sid)
+            dest = snap.by_name.get(to)
+            if m is not None and m.get("to") == to and now in (None, to, str(dest.id) if dest else to):
+                continue                            # (moved elsewhere since -- by Plasma, say: again)
             node = snap.nodes.get(sid)
             r = run(["pw-metadata", str(sid), "target.object", to])
             if r.returncode == 0:

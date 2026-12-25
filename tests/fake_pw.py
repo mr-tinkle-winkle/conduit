@@ -89,6 +89,8 @@ class FakePipeWire:
             if n:
                 key = "default.audio.source" if "Source" in n["props"]["media.class"] else "default.audio.sink"
                 meta = [m for m in meta if m["key"] != key] + [{"key": key, "value": {"name": n["props"]["node.name"]}}]
+        meta += [{"subject": sid, "key": key, "type": "Spa:String", "value": val}
+                 for (sid, key), val in self.metadata.items() if key == "target.object"]
         out.append({"id": 9999, "type": "PipeWire:Interface:Metadata", "metadata": meta})
         for pid, p in self.ports.items():
             out.append({"id": pid, "type": "PipeWire:Interface:Port",
@@ -148,6 +150,11 @@ class FakePipeWire:
         if cmd[0] == "systemctl":
             return _Result()
         return _Result(127, err="unknown")
+
+    def set_target(self, sid, name):
+        """The app is sent to `name` (moved in the volume settings, or WirePlumber's memory)."""
+        self.wp_targets[sid] = name
+        self.metadata[(sid, "target.object")] = name
 
     def wireplumber(self):
         """WirePlumber's habit: a stream with a target it remembers but no link there gets its

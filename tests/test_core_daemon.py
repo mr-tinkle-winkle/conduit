@@ -913,6 +913,41 @@ def routes(pw, src, dst):
     return count
 
 
+def test_linked_apps_one_way():
+    """An app you've linked in Conduit (into a conduit) plays by that link only: WirePlumber's own
+    link to the default output -- the Virtual Speaker, which also feeds that conduit -- would be
+    a second, later copy (hollow / airy), with no limiter anywhere."""
+    print("-- linked apps: one way, no limiters involved")
+    use_tmp_config()
+    pw, ids = standard_graph()
+    pw.install(core, daemon)
+    st = core.default_state()
+    ry = core.new_cell(st, "Ryzen HD Audio Controller Analog Stereo", "speaker", speaker=True)
+    hp = core.add_conduit(st, "Headphones"); hub = core.hub_custom(hp["id"])
+    kop = core.new_cell(st, "kopuz", f"custom.{hp['id']}")
+    core.new_link(st, core.HUB_SPEAKER, "*", hub, "*")
+    core.new_link(st, kop["id"], "*", hub, "*")
+    core.new_link(st, hub, "*", ry["id"], "*")
+    core.save_state(st)
+    kp = pw.add_node("kopuz", "kopuz", "Stream/Output/Audio", app="kopuz", outs=("FL", "FR"))
+    pw.set_target(kp, "conduit_virtual_speaker")
+    pw.wireplumber()
+    rt = cycles(pw, 6)
+    for _ in range(3):
+        cycles(pw, 1, rt)
+        pw.wireplumber()
+    hpn = pw.node_by_name(core.custom_node_name(hp["id"]))
+    check(routes(pw, kp, hpn) == 1 and routes(pw, kp, ids["vspk"]) == 0, "kopuz reaches Headphones once, not also via the Virtual Speaker")
+    check(pw.metadata.get((kp, "target.object")) == hpn_name if (hpn_name := core.custom_node_name(hp["id"])) else False,
+          "WirePlumber is pointed at the conduit, so it doesn't link the Virtual Speaker back")
+    before = set(pw.links.values()); cycles(pw, 2, rt); pw.wireplumber()
+    check(set(pw.links.values()) == before, "settled: no unlink / relink churn")
+    st = core.load_state(); st["links"] = [l for l in st["links"] if l["src"] != kop["id"]]; core.save_state(st)
+    cycles(pw, 3, rt)
+    check(pw.metadata.get((kp, "target.object")) == "conduit_virtual_speaker",
+          "its link removed: WirePlumber gets back the output it had")
+
+
 def test_one_route_each():
     print("-- every sound takes one way to the output (no comb filtering)")
     for hub_on, dev_on in ((True, False), (False, True), (True, True)):
@@ -937,8 +972,8 @@ def test_one_route_each():
             core.set_limiter(st, "speaker", enabled=hub_on, level=60)
             core.set_limiter(st, ry["id"], enabled=dev_on, level=60)
             core.save_state(st)
-            pw.wp_targets[ids["spotify"]] = "alsa_output.ryzen"     # WirePlumber also wants it there
-            pw.wp_targets[ids["chromium"]] = "alsa_output.ryzen"    # ...and an app Conduit doesn't route
+            pw.set_target(ids["spotify"], "alsa_output.ryzen")     # WirePlumber also wants it there
+            pw.set_target(ids["chromium"], "alsa_output.ryzen")    # ...and an app Conduit doesn't route
             for _ in range(6):
                 pw.wireplumber()
                 cycles(pw, 1, rt)
@@ -1005,7 +1040,7 @@ def test_cell_limiters():
         # an app Conduit doesn't route, that WirePlumber sends straight to the output (it remembers
         # the app's output), is caught too -- and WirePlumber re-making its link doesn't win
         mpv = pw.add_node("mpv", "mpv", "Stream/Output/Audio", app="mpv", outs=("FL", "FR"))
-        pw.wp_targets[mpv] = "alsa_output.ryzen"
+        pw.set_target(mpv, "alsa_output.ryzen")
         pw.wireplumber()
         for _ in range(4):
             cycles(pw, 1, rt)
@@ -1017,7 +1052,7 @@ def test_cell_limiters():
         check(routes(pw, mpv, ids["ryzen_sink"]) == 1, "...by exactly one route")
         # Spotify is routed by Conduit (-> Virtual Speaker); WirePlumber also sending it straight to
         # the output would be a SECOND copy, a few ms apart through the limiter: comb-filtered, "airy"
-        pw.wp_targets[ids["spotify"]] = "alsa_output.ryzen"
+        pw.set_target(ids["spotify"], "alsa_output.ryzen")
         pw.wireplumber()
         for _ in range(4):
             cycles(pw, 1, rt)
@@ -1075,10 +1110,17 @@ def test_cell_limiters():
         feeds = core.limiter_feeds(core.load_state(), ry["id"], core.compute_plan(core.load_state(), core.Snapshot(pw.dump())))
         check(kop["id"] in [k for k, _l, _x in feeds] and hub in [k for k, _l, _x in feeds],
               f"Don't Limit lists the conduit and what's in it: {[l for _k, l, _x in feeds]}")
+        pw.set_target(kp, "conduit_virtual_speaker")        # WirePlumber's own link, to the default output
+        for _ in range(3):
+            cycles(pw, 1, rt)
+            pw.wireplumber()
         st = core.load_state(); core.set_limiter_excluded(st, ry["id"], kop["id"], True); core.save_state(st)
         for _ in range(5):
             cycles(pw, 1, rt)
             pw.wireplumber()
+        before = set(pw.links.values()); cycles(pw, 1, rt); pw.wireplumber()
+        check(set(pw.links.values()) == before, "settled: nothing unlinked and relinked each cycle (no crackle)")
+        check(routes(pw, kp, ids["vspk"]) == 0, "WirePlumber's own link into the Virtual Speaker is gone too (played it twice)")
         g = pw.node_by_name(core.gain_node_name(kop_link := next(l["id"] for l in core.load_state()["links"] if l["src"] == kop["id"]) + ">" +
                                                 next(l["id"] for l in core.load_state()["links"] if l["src"] == hub)))
         check(g is not None and links_between(pw, kp, g) and links_between(pw, g, ids["ryzen_sink"])
@@ -1096,8 +1138,13 @@ def test_cell_limiters():
         for _ in range(5):
             cycles(pw, 1, rt)
             pw.wireplumber()
-        check(routes(pw, kp, hpn) == 1 and not links_between(pw, kp, g) and routes(pw, kp, ids["ryzen_sink"]) == 1,
+        check(routes(pw, kp, hpn) == 1 and not links_between(pw, kp, g),
               "included again: back through the conduit")
+        _first = {pw.ports[i]["node"] for o, i in pw.links.values() if pw.ports[o]["node"] == kp}
+        check(routes(pw, kp, ids["ryzen_sink"]) == 1 and routes(pw, kp, ids["vspk"]) == 0
+              and pw.metadata.get((kp, "target.object")) in {pw.nodes[n]["props"]["node.name"] for n in _first},
+              "...by one route: WirePlumber's link to the Virtual Speaker (a second copy) stays gone")
+        pw.wp_targets.pop(kp, None)
         # speakers that something also records from (Afterglow, a listen link) still limit what plays
         st = core.load_state()
         rec = core.new_cell(st, "Chromium input", "speaker")
@@ -1128,8 +1175,8 @@ def test_cell_limiters():
         cycles(pw, 5, rt)
         check(pw.metadata.get((mpv, "target.object")) == "alsa_output.ryzen",
               "limit off: that app goes back to the output it was playing to")
-        check(pw.metadata.get((ids["spotify"], "target.object")) == core.limiter_names(sp["id"])[0],
-              "...a duplicate isn't put back (Spotify's limiter is gone now, so WirePlumber falls back to the default)")
+        check(pw.metadata.get((ids["spotify"], "target.object")) == "conduit_virtual_speaker",
+              "...a duplicate isn't put back: Spotify is pointed where Conduit now sends it (the Virtual Speaker)")
         check(not any(n["props"]["node.name"].startswith(core.LIMITER_NODE_PREFIX) for n in pw.nodes.values())
               and links_between(pw, ids["spotify"], ids["vspk"]) and links_between(pw, ids["vspk"], ids["ryzen_sink"]),
               "all off: every limiter gone, the links straight again")
@@ -1195,6 +1242,7 @@ def test_elastic_limits():
 
 if __name__ == "__main__":
     test_one_route_each()
+    test_linked_apps_one_way()
     test_elastic_limits()
     test_cell_limiters()
     test_limiter()

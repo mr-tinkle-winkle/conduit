@@ -1068,6 +1068,30 @@ def default_devices(dump) -> dict:
     return out
 
 
+def stream_targets(dump) -> dict:
+    """{stream id: its "target.object"} -- where WirePlumber is told to play it (a node name,
+    or an id as a string)."""
+    out = {}
+    for obj in dump:
+        if obj.get("type") != "PipeWire:Interface:Metadata":
+            continue
+        for entry in obj.get("metadata") or []:
+            if not isinstance(entry, dict) or entry.get("key") != "target.object":
+                continue
+            v, sid = entry.get("value"), entry.get("subject")
+            if isinstance(v, dict):
+                v = v.get("name") or v.get("value")
+            if isinstance(v, str) and v.startswith("{"):
+                try:
+                    j = json.loads(v)
+                    v = j.get("name") or j.get("value") if isinstance(j, dict) else v
+                except ValueError:
+                    pass
+            if isinstance(sid, int) and v is not None:
+                out[sid] = str(v)
+    return out
+
+
 class Snapshot:
     """One pw-dump, parsed.  ``Snapshot.empty()`` when PipeWire isn't reachable."""
 
@@ -1076,6 +1100,7 @@ class Snapshot:
         self.nodes = build_graph(dump) if dump else {}
         self.links = current_links(dump) if dump else set()
         self.defaults = default_devices(dump) if dump else {}
+        self.targets = stream_targets(dump) if dump else {}
         self.by_name = {n.name: n for n in self.nodes.values()}
         self.by_label = {}
         self.port_owner = {}
@@ -1948,6 +1973,7 @@ def compute_plan(state: dict, snap: Snapshot) -> Plan:
                         if snap.port_owner.get(o) not in plan.blocked_nodes
                         and snap.port_owner.get(i) not in plan.blocked_nodes}
     _refuse_loops(state, snap, plan)
+    _settle_reroutes(state, snap, plan)
     for l in plan.routing:                         # the GUI shows a rerouted link as live
         if l.get("reroute_of"):
             plan.link_paths.setdefault(l["reroute_of"], [])
@@ -1964,6 +1990,46 @@ def excluded_ids(state: dict, dev: str) -> set:
     labels = {c["label"] for c in state["cells"] if c["id"] in out}
     out |= {c["id"] for c in state["cells"] if c["label"] in labels}
     return out
+
+
+def _settle_reroutes(state: dict, snap: Snapshot, plan: Plan):
+    """An app you've linked in Conduit plays by those links only.  Any other link it has into a
+    sink -- WirePlumber's own, to the default output (the Virtual Speaker) or the conduit it used
+    to be in -- plays it a second time a few ms later: hollow / airy comb filtering, and with a
+    limiter on one path and not the other, crackle.  Those are removed, and WirePlumber is
+    pointed at one of its real first hops so it doesn't link them back (put back when the app no
+    longer has links of its own).  Recorders (Stream/Input) aren't touched."""
+    pt = snap.port_owner
+    sources = {}                                   # node id -> its cell (first one)
+    for l in plan.routing:
+        if is_hub(l["src"]) or not link_active(state, l):
+            continue
+        for n in cell_nodes(state, l["src"], "out", snap):
+            if not n.is_ours and n.media_class.startswith("Stream/Output") and n.id not in plan.blocked_nodes:
+                sources.setdefault(n.id, l["src"])
+    if not sources:
+        return
+    hops = {}
+    for o, i in plan.desired:
+        if pt.get(o) in sources:
+            hops.setdefault(pt.get(o), set()).add(pt.get(i))
+    for sid, cell in sources.items():
+        plan.active_limiters.add(f"route:{cell}")  # a retarget holds while the app has links
+        mine = hops.get(sid)
+        if not mine:
+            continue                               # nothing up yet (gain node coming): next cycle
+        extra = None
+        for o, i in snap.links:
+            if pt.get(o) != sid or (o, i) in plan.desired or (o, i) in plan.forbidden:
+                continue
+            n = snap.nodes.get(pt.get(i))
+            if n is None or n.id in mine or not n.media_class.startswith("Audio/Sink"):
+                continue
+            plan.managed_pairs.add((sid, n.id))
+            extra = extra or n
+        first = snap.nodes.get(min(mine))
+        if extra is not None and first is not None and sid not in plan.redirects:
+            plan.redirects[sid] = (first.name, extra.name, f"route:{cell}", True)
 
 
 def upstream_of(state: dict, dev: str) -> list:

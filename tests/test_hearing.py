@@ -159,8 +159,8 @@ def test_service():
     for k in range(1, 20):
         svc.taps[40].blocks = [ms * 0] * 4
         _sid, lvl = svc.tick(t + k * 0.5, now)
-    check(lvl is not None and abs(lvl - h.QUIET_DB) < 0.01,
-          f"a quiet stretch (10 s) rests at the floor instead of flicking to -- ({lvl:.1f} dB)")
+    check(lvl is not None and lvl < 1.0,
+          f"a quiet stretch (10 s) falls all the way down, not stuck at 25 -- and not -- yet ({lvl:.1f} dB)")
     _sid, lvl = svc.tick(t + 20, now)
     check(lvl is not None, "...even with no audio arriving at all (the output went idle)")
     _sid, lvl = svc.tick(t + 31, now)
