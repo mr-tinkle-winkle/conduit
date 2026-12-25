@@ -1126,6 +1126,18 @@ def test_cell_limiters():
         check(g is not None and links_between(pw, kp, g) and links_between(pw, g, ids["ryzen_sink"])
               and routes(pw, kp, hpn) == 0, "excluded: it skips the conduit and plays straight into the output (its 0.5x kept)")
         check(routes(pw, kp, ids["ryzen_sink"]) == 1 and not links_between(pw, kp, rin), "...by one route, around the limiter")
+        feeds = core.limiter_feeds(core.load_state(), ry["id"], core.compute_plan(core.load_state(), core.Snapshot(pw.dump())))
+        check([l for _k, l, _x in feeds if l.startswith("kopuz")] == ["kopuz (in Headphones)"]
+              and (kop["id"], "kopuz (in Headphones)", True) in feeds,
+              f"listed once, ticked -- not again as a plain app once it plays straight in ({[l for _k, l, _x in feeds]})")
+        kp2 = pw.add_node("kopuz", "kopuz", "Stream/Output/Audio", app="kopuz", outs=("FL", "FR"))
+        pw.set_target(kp2, "conduit_virtual_speaker"); pw.wireplumber()
+        for _ in range(4):
+            cycles(pw, 1, rt)
+            pw.wireplumber()
+        check(routes(pw, kp2, ids["ryzen_sink"]) == 1 and not links_between(pw, kp2, rin) and routes(pw, kp2, ids["vspk"]) == 0,
+              "a second stream of the same app (a new track, a new sample rate) is left out of the limit too")
+        pw.remove_node(kp2) if hasattr(pw, "remove_node") else None
         check(links_between(pw, hpn, rin), "the conduit itself is still limited")
         plan = core.compute_plan(core.load_state(), core.Snapshot(pw.dump()))
         check(plan.link_paths.get(kop_link), "the app's link into the conduit still shows as live")

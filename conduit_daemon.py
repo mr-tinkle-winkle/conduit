@@ -417,7 +417,7 @@ context.modules = [
                         name = comp
                         plugin = "{_COMPRESSOR_LADSPA_PATH}"
                         label = sc4
-                        control = {{ "RMS/peak" = 0.0 "Attack time (ms)" = 5.0 "Release time (ms)" = 150.0 "Threshold level (dB)" = {ctl["comp:Threshold level (dB)"]:.3f} "Ratio (1:n)" = {ctl["comp:Ratio (1:n)"]:.3f} "Knee radius (dB)" = 3.0 "Makeup gain (dB)" = 0.0 }}
+                        control = {{ "RMS/peak" = 0.0 "Attack time (ms)" = 20.0 "Release time (ms)" = 300.0 "Threshold level (dB)" = {ctl["comp:Threshold level (dB)"]:.3f} "Ratio (1:n)" = {ctl["comp:Ratio (1:n)"]:.3f} "Knee radius (dB)" = 3.0 "Makeup gain (dB)" = 0.0 }}
                     }}
                     {mixer("post_l")}
                     {mixer("post_r")}
@@ -1386,6 +1386,7 @@ class Runtime:
         self.eq = EqControl()
         self.volumes = VolumeMemory()
         self.moves = StreamMoves()
+        self.doubled = {}                   # (app, output, ways) -> cycles in a row seen
 
 
 def print_inventory(snap):
@@ -1432,6 +1433,14 @@ def run_cycle(state, snap, rt, slow=True, now=None):
         rt.loops = set(plan.loops)
     reconcile(plan, snap)
     rt.moves.sync(plan, snap)
+    seen = {}
+    for key in core.doubled_routes(snap, plan):     # warned once it lasts (not mid-reroute)
+        seen[key] = rt.doubled.get(key, 0) + 1
+        if seen[key] == 4:
+            app, out, ways = key
+            log(f"warning: {app!r} reaches {out!r} by {ways} ways -- two copies a few ms apart sound "
+                f"thin in the bass / hollow; check its links (an app linked into two conduits that both lead there?)")
+    rt.doubled = seen
     if flush:
         # The loop was live before we cut it.  Audio that went round it can blow up to inf /
         # NaN, and a biquad (equaliser) or RNNoise that has swallowed a NaN outputs silence

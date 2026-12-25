@@ -1301,7 +1301,12 @@ def set_limiter_excluded(state: dict, target: str, key: str, excluded: bool) -> 
     if holder is None or not limiter_supported(target):
         return
     lim = norm_limiter(holder.get("limiter"))
-    ex = [k for k in lim["exclude"] if k != key] + ([key] if excluded else [])
+    same = {key}
+    c = None if key.startswith("app:") or is_hub(key) else cell_by_id(state, key)
+    if c is not None:                  # the app by name, and its cells in other boxes, go with it
+        same.add("app:" + strip_counter_suffix(c["label"]))
+        same |= {x["id"] for x in state["cells"] if x["label"] == c["label"]}
+    ex = [k for k in lim["exclude"] if k not in same] + ([key] if excluded else [])
     lim["exclude"] = _norm_exclude(ex)
     holder["limiter"] = lim
 
@@ -1317,6 +1322,12 @@ def limiter_excluded_nodes(state: dict, target: str, snap: "Snapshot") -> set:
                     if not n.is_ours and strip_counter_suffix(n.display_label) == name}
         elif is_hub(k) or cell_by_id(state, k) is not None:
             ids |= {n.id for n in cell_nodes(state, k, "out", snap)}
+    for k in excluded_ids(state, target) if keys else ():  # an app's cell: every stream of that app
+        c = cell_by_id(state, k)
+        if c is not None:
+            name = strip_counter_suffix(c["label"])
+            ids |= {n.id for n in snap.nodes.values() if not n.is_ours and n.output_ports
+                    and strip_counter_suffix(n.display_label) == name}
     return ids
 
 
@@ -1324,13 +1335,21 @@ def limiter_feeds(state: dict, target: str, plan: "Plan") -> list:
     """[(key, label, excluded)] -- what goes into a target's limit (or would, but is excluded):
     the things you can leave out of it.  Excluded ones that aren't playing are listed too."""
     ex = limiter_settings(state, target)["exclude"]
+    ex_ids = excluded_ids(state, target)
+    cell_names = {}                    # an app listed by its cell isn't listed again by name
+    for key, _label in plan.limit_feeds.get(target, []):
+        c = None if key.startswith("app:") or is_hub(key) else cell_by_id(state, key)
+        if c is not None:
+            cell_names.setdefault(strip_counter_suffix(c["label"]), key)
     out, seen = [], set()
     for key, label in plan.limit_feeds.get(target, []):
+        if key.startswith("app:") and key[4:] in cell_names:
+            continue
         if key not in seen:
             seen.add(key)
-            out.append((key, label, key in ex))
+            out.append((key, label, key in ex or key in ex_ids))
     for key in ex:
-        if key not in seen:
+        if key not in seen and not (key.startswith("app:") and key[4:] in cell_names):
             out.append((key, exclude_key_label(state, key), True))
     return out
 
@@ -2030,6 +2049,55 @@ def _settle_reroutes(state: dict, snap: Snapshot, plan: Plan):
         first = snap.nodes.get(min(mine))
         if extra is not None and first is not None and sid not in plan.redirects:
             plan.redirects[sid] = (first.name, extra.name, f"route:{cell}", True)
+
+
+def doubled_routes(snap: Snapshot, plan: Plan) -> list:
+    """[(app label, output label, ways)] -- apps that would reach a hardware output by more than
+    one way once this plan is applied.  Two copies a few ms apart (a limiter's lookahead, a
+    filter) cancel each other at some frequencies: thin bass, a hollow / "lossy" sound."""
+    pt = snap.port_owner
+    edges = set()
+    for o, i in snap.links:
+        u, v = pt.get(o), pt.get(i)
+        if (o, i) in plan.forbidden or ((u, v) in plan.managed_pairs and (o, i) not in plan.desired):
+            continue
+        edges.add((u, v))
+    edges |= {(pt.get(o), pt.get(i)) for o, i in plan.desired}
+    nxt = {}
+    for u, v in edges:
+        if u is not None and v is not None and u != v:
+            nxt.setdefault(u, set()).add(v)
+    for n in snap.nodes.values():                 # a filter's in -> out (limiters, EQ, gain...)
+        if n.is_ours and n.name.endswith("_in"):
+            out = snap.by_name.get(n.name[:-3] + "_out")
+            if out is not None:
+                nxt.setdefault(n.id, set()).add(out.id)
+    hw = {n.id for n in snap.nodes.values() if is_hardware_sink(n)}
+    found = []
+    for s in snap.nodes.values():
+        if s.is_ours or not s.media_class.startswith("Stream/Output") or s.id not in nxt:
+            continue
+        counts, memo = {}, {}
+
+        def walk(x, depth):
+            if depth > 24:
+                return {}
+            if x in memo:
+                return memo[x]
+            memo[x] = {}
+            res = {x: 1} if x in hw else {}
+            for y in nxt.get(x, ()):
+                for k, c in walk(y, depth + 1).items():
+                    res[k] = res.get(k, 0) + c
+            memo[x] = res
+            return res
+        for y in nxt[s.id]:
+            for k, c in walk(y, 1).items():
+                counts[k] = counts.get(k, 0) + c
+        for k, c in counts.items():
+            if c > 1:
+                found.append((s.display_label, snap.nodes[k].display_label, c))
+    return found
 
 
 def upstream_of(state: dict, dev: str) -> list:
