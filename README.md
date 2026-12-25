@@ -608,7 +608,8 @@ dB(A) meter, per ear. **The dB values are estimates**: iOS knows exactly how lou
 Linux only knows the digital level and the volume, so each device has a **calibration** -- how
 loud it plays a full-scale tone at 100% volume (100 dB by default; most headphones are
 95-110 dB, see the "max SPL" or sensitivity spec). With nothing playing it does no work, and
-after 1.5 s with nothing audible (a paused player keeps playing silence) the meter shows "--".
+after 30 s with nothing audible the meter shows "--" (until then a pause or quiet stretch rests
+at the bottom, 25 dB, instead of flicking to "--"; muting an output shows "--" right away).
 History is kept per hour for 8 days in `~/.local/state/conduit/hearing-history.json`. The
 widget reads the live state ten times a second from the service at `127.0.0.1:47823/status`
 (local only; `CONDUIT_HEARING_PORT` changes it), falling back to the status file. While a meter

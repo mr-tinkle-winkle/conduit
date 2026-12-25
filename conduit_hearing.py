@@ -58,7 +58,8 @@ DEFAULT_LIMIT = 80.0               # "Loud" above this (iOS / WHO)
 WEEK_ALLOWANCE_S = 40 * 3600       # at 80 dB(A)
 SILENT_MS = 1e-10                  # digital silence (paused / nothing playing)
 QUIET_DB = 25.0                    # below this (estimated) nothing is really audible
-SILENT_HOLD_S = 1.5                # nothing audible this long: the meter says "--"
+SILENT_HOLD_S = 30.0               # nothing audible this long: the meter says "--"
+QUIET_POWER = 10 ** (QUIET_DB / 10.0)
 DISPLAY_TAU_S = 0.25               # the live number: responsive, not jumpy
 HTTP_PORT = int(os.environ.get("CONDUIT_HEARING_PORT", "47823"))   # 127.0.0.1 only: the widget polls it
 KEEP_HOURS = 8 * 24
@@ -638,11 +639,11 @@ class Service:
                 k = 1.0 - math.exp(-secs / DISPLAY_TAU_S)
                 p = power / secs
                 self.display[sid] = self.display.get(sid, p) + (p - self.display.get(sid, p)) * k
-            elif now_mono - self.last_audio.get(sid, -1e9) > 1.0:
-                self.display.pop(sid, None)
-            if self.silent(sid, now_mono):           # paused, or a stream playing silence
+            if o["muted"] or self.silent(sid, now_mono):   # muted, or nothing audible for 30 s
                 self.display.pop(sid, None)
                 self.live_display.pop(sid, None)
+            else:                                    # a quiet moment / pause: rests at the floor
+                self.display[sid] = max(self.display.get(sid) or QUIET_POWER, QUIET_POWER)
             d = self.display.get(sid)
             if self.watched(now_mono) and sid in self.live_display:
                 d = self.live_display[sid]        # the same number the 60 fps meter shows
@@ -655,8 +656,8 @@ class Service:
         return loud_sid, loud
 
     def silent(self, sid, now_mono):
-        """Nothing audible on this device for SILENT_HOLD_S: show "--", not a level sinking
-        towards nothing (a paused player or a game keeps its stream open, playing silence)."""
+        """Nothing audible on this device for SILENT_HOLD_S: show "--".  Until then a quiet
+        moment or a pause rests at the floor (QUIET_DB) instead of flicking to "--"."""
         if not hasattr(self, "last_heard"):
             self.last_heard = {}
         if not hasattr(self, "live_display"):
@@ -693,10 +694,10 @@ class Service:
                     p = 10 ** (best / 10.0) if best is not None else 0.0
                     d = p if d is None else d + (p - d) * (1.0 - math.exp(-secs / DISPLAY_TAU_S))
                 self.live_display[sid] = d
-            elif now_mono - self.live_last.get(sid, -1e9) > 1.0:
+            if o["muted"] or self.silent(sid, now_mono):
                 self.live_display.pop(sid, None)
-            if self.silent(sid, now_mono):
-                self.live_display.pop(sid, None)
+            else:
+                self.live_display[sid] = max(self.live_display.get(sid) or QUIET_POWER, QUIET_POWER)
             d = self.live_display.get(sid)
             lvl = 10.0 * math.log10(d) if d and d > 0 else None
             levels[o["name"]] = _r(lvl)

@@ -156,18 +156,22 @@ def test_service():
     svc.taps[40].blocks = [ms * 0] * 4                      # a paused player: its stream plays silence
     _sid, lvl = svc.tick(t, now)
     check(lvl is not None, "just gone quiet: the level falls for a moment")
-    for k in range(1, 5):
+    for k in range(1, 20):
         svc.taps[40].blocks = [ms * 0] * 4
         _sid, lvl = svc.tick(t + k * 0.5, now)
-    check(lvl is None and svc.status(_sid, lvl, now)["status"] == "idle",
-          "silent for 1.5 s: the meter says -- (not a level sinking to nothing)")
-    quiet = svc.analyzer.mean_square(sine(1000, 0.0005))     # ~28 dB lower than 88: about 28 dB
+    check(lvl is not None and abs(lvl - h.QUIET_DB) < 0.01,
+          f"a quiet stretch (10 s) rests at the floor instead of flicking to -- ({lvl:.1f} dB)")
+    _sid, lvl = svc.tick(t + 20, now)
+    check(lvl is not None, "...even with no audio arriving at all (the output went idle)")
+    _sid, lvl = svc.tick(t + 31, now)
+    check(lvl is None and svc.status(_sid, lvl, now)["status"] == "idle", "silent for 30 s: the meter says --")
+    quiet = svc.analyzer.mean_square(sine(1000, 0.0005))
     for k in range(5):
         svc.taps[40].blocks = [quiet * 1e-2] * 4             # ~8 dB: technically sound, not audible
-        _sid, lvl = svc.tick(t + 3 + k * 0.5, now)
-    check(lvl is None, "barely-there noise (below 25 dB) counts as silence too")
+        _sid, lvl = svc.tick(t + 32 + k * 0.5, now)
+    check(lvl is None, "barely-there noise (below 25 dB) doesn't count as sound")
     svc.taps[40].blocks = [ms] * 4
-    _sid, lvl = svc.tick(t + 6, now)
+    _sid, lvl = svc.tick(t + 36, now)
     check(lvl is not None and lvl > 85, f"sound again: straight back to its level ({lvl:.1f} dB, no slow climb from zero)")
     svc.outputs[40]["muted"] = True
     svc.taps[40].blocks = [ms] * 4
@@ -278,6 +282,7 @@ def test_live_meter():
     check(lv2 < lv["level"] - 0.5 and lv2 > 60, f"falls smoothly when it goes quiet ({lv2} dB after 64 ms)")
     tap.blocks = [ms] * 2
     svc.live_display[40] = 10 ** 7.0
+    svc.live_until = 1e18                                   # (fake clock: watched for sure)
     _sid, lvl = svc.tick(104.05, time.time())
     check(abs(lvl - 70.0) < 0.01, "while watched, the full status shows the fast meter's number (no flicker)")
 
