@@ -744,6 +744,18 @@ every save):
 systemctl --user restart conduit-daemon
 ```
 
+### Pops when the sample rate changes / music sounds slightly lossy
+
+Conduit's module keeps PipeWire's graph at one rate (`services.conduit.audio.lockRate`,
+default 48000): if the graph follows the music instead, every track at a different rate
+reopens the sound card and restarts each filter on the way -- a pop. Tracks at other rates
+are resampled once, when they enter PipeWire, at `services.conduit.audio.resampleQuality`
+(default 10, transparent; PipeWire's own default of 4 is slightly lossy-sounding). Both go in
+before your own `services.pipewire.extraConfig` drop-ins, so a clock setting of yours (e.g.
+`default.clock.allowed-rates` in a low-latency snippet) still wins -- check with
+`pw-metadata -n settings`. Set either to `null` to leave PipeWire's setting alone. Apps
+started before the rebuild keep the old resampler until they're restarted.
+
 ### Audio doubles for a moment / a new app takes a moment to connect
 
 Both were the same thing: the daemon used to look at PipeWire only every

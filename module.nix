@@ -87,6 +87,34 @@ in
       '';
     };
 
+    audio = {
+      resampleQuality = lib.mkOption {
+        type = lib.types.nullOr (lib.types.ints.between 0 14);
+        default = 10;
+        example = 14;
+        description = ''
+          PipeWire's resampler quality for app streams (0-14; PipeWire's own default is 4).
+          Music that isn't at the graph's rate (a 44.1 kHz or 96 kHz lossless file, with the
+          graph at 48 kHz) is converted once, when it enters PipeWire; at 4 that conversion is
+          slightly lossy-sounding, at 10 it's transparent, for a few percent more CPU per stream.
+          null leaves PipeWire's setting alone. Your own services.pipewire.extraConfig
+          drop-ins still win (these are installed first).
+        '';
+      };
+      lockRate = lib.mkOption {
+        type = lib.types.nullOr lib.types.int;
+        default = 48000;
+        description = ''
+          Keep PipeWire's graph at this one sample rate (default.clock.rate and
+          default.clock.allowed-rates). When the graph is allowed to switch rates to follow
+          the music, every switch reopens the sound card and restarts each filter (EQ,
+          limiter) on the way -- an audible pop at each track with a different rate. Locked,
+          those tracks are resampled instead (see resampleQuality). null leaves PipeWire's
+          setting alone (e.g. to keep bit-perfect rate switching, pops and all).
+        '';
+      };
+    };
+
     hearing.enable = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -195,6 +223,20 @@ in
     # media class is Audio/Source/Virtual it shows up as a normal,
     # selectable recording device in Discord/OBS/etc. No separate
     # loopback pair needed.
+    # sample rate + resampler (installed before the user's own drop-ins, which override them)
+    services.pipewire.extraConfig.pipewire."05-conduit-rate" = lib.mkIf (cfg.audio.lockRate != null) {
+      "context.properties" = {
+        "default.clock.rate" = cfg.audio.lockRate;
+        "default.clock.allowed-rates" = [ cfg.audio.lockRate ];
+      };
+    };
+    services.pipewire.extraConfig.client."05-conduit-resample" = lib.mkIf (cfg.audio.resampleQuality != null) {
+      "stream.properties"."resample.quality" = cfg.audio.resampleQuality;
+    };
+    services.pipewire.extraConfig.pipewire-pulse."05-conduit-resample" = lib.mkIf (cfg.audio.resampleQuality != null) {
+      "stream.properties"."resample.quality" = cfg.audio.resampleQuality;
+    };
+
     services.pipewire.extraConfig.pipewire."10-conduit-virtual-devices" = {
       "context.objects" = [
         {
